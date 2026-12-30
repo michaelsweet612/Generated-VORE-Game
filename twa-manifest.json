@@ -1,0 +1,43 @@
+{
+  "packageId": "com.emberwoodrun.game",
+  "host": "ais-pre-omqsvcoceo5vqrnygj6swf-299996168179.us-east1.run.app",
+  "name": "Emberwood Run",
+  "launcherName": "Emberwood",
+  "display": "fullscreen",
+  "themeColor": "#1C2A1F",
+  "themeColorDark": "#1C2A1F",
+  "navigationColor": "#1C2A1F",
+  "navigationColorDark": "#1C2A1F",
+  "navigationDividerColor": "#1C2A1F",
+  "navigationDividerColorDark": "#1C2A1F",
+  "backgroundColor": "#1C2A1F",
+  "enableNotifications": false,
+  "startUrl": "/",
+  "iconUrl": "https://ais-pre-omqsvcoceo5vqrnygj6swf-299996168179.us-east1.run.app/pwa-512x512.png",
+  "maskableIconUrl": "https://ais-pre-omqsvcoceo5vqrnygj6swf-299996168179.us-east1.run.app/pwa-maskable-512x512.png",
+  "splashScreenFadeOutDuration": 300,
+  "signingKey": {
+    "path": "./android.keystore",
+    "alias": "emberwood"
+  },
+  "appVersionName": "1.0.0",
+  "appVersionCode": 1,
+  "shortcuts": [],
+  "generatorApp": "bubblewrap-cli",
+  "webManifestUrl": "https://ais-pre-omqsvcoceo5vqrnygj6swf-299996168179.us-east1.run.app/manifest.webmanifest",
+  "fallbackType": "customtabs",
+  "features": {
+    "playBilling": {
+      "enabled": false
+    }
+  },
+  "alphaDependencies": {
+    "enabled": false
+  },
+  "enableSiteSettingsShortcut": true,
+  "isChromeOSOnly": false,
+  "isMetaQuest": false,
+  "fullScopeUrl": "https://ais-pre-omqsvcoceo5vqrnygj6swf-299996168179.us-east1.run.app/",
+  "minSdkVersion": 21,
+  "orientation": "any"
+}

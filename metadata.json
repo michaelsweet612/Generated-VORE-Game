@@ -1,0 +1,6 @@
+{
+  "name": "Emberwood Run",
+  "description": "A cozy 3D woodland survival game where a little scout gathers glowing sunberries and evades a big hungry fairy-tale dragon.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
