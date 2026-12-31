@@ -81,6 +81,40 @@ export class WoodlandAudio {
         this.noiseBurst(0.09, 260, 1100, 0.16, now + 0.02);
         break;
 
+      case 'dragon_swallow':
+        // Comical cartoon gulp pitch sweep
+        this.tone(290, 96, 0.2, 'sine', 0.18, now);
+        this.tone(180, 68, 0.22, 'triangle', 0.14, now + 0.11);
+        break;
+
+      case 'punch':
+        // Snappy cartoon bop thump
+        this.tone(230 * jitter, 82 * jitter, 0.09, 'triangle', 0.18, now);
+        this.noiseBurst(0.055, 380, 1500, 0.14, now);
+        break;
+
+      case 'kick':
+        // Punchy cartoon whack + playful spring
+        this.tone(320 * jitter, 110 * jitter, 0.11, 'sawtooth', 0.15, now);
+        this.tone(165 * jitter, 340 * jitter, 0.09, 'sine', 0.11, now + 0.02);
+        this.noiseBurst(0.06, 500, 1900, 0.14, now);
+        break;
+
+      case 'digest_tick':
+        // Soft cartoonish tummy rumble
+        this.tone(118 * jitter, 72 * jitter, 0.18, 'sine', 0.09, now);
+        this.tone(92 * jitter, 64 * jitter, 0.16, 'triangle', 0.06, now + 0.04);
+        break;
+
+      case 'escape_pop':
+        // Cheerful cork pop + breakout chime
+        this.tone(190, 720, 0.13, 'sine', 0.18, now);
+        this.noiseBurst(0.08, 700, 2400, 0.16, now + 0.02);
+        this.tone(523.25, 523.25, 0.09, 'triangle', 0.13, now + 0.08);
+        this.tone(659.25, 659.25, 0.09, 'triangle', 0.13, now + 0.15);
+        this.tone(880, 1046.5, 0.2, 'triangle', 0.14, now + 0.22);
+        break;
+
       case 'dragon_telegraph_swoop':
         this.tone(240, 480, 0.35, 'sine', 0.09, now);
         this.noiseBurst(0.28, 350, 950, 0.1, now);

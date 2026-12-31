@@ -325,8 +325,8 @@ export function createInitialSimState(
     vx: 0,
     vz: 0,
     facing: Math.PI, // facing -Z toward campfire & open clearing
-    hp: 3,
-    maxHp: 3,
+    hp: GAME_CONSTANTS.PLAYER_MAX_HP,
+    maxHp: GAME_CONSTANTS.PLAYER_MAX_HP,
     stamina: 100,
     maxStamina: 100,
     dashTimer: 0,
@@ -337,6 +337,10 @@ export function createInitialSimState(
     invulnTimer: 0,
     hitFlashTimer: 0,
     hiddenInFern: false,
+    swallowed: false,
+    escapeProgress: 0,
+    digestTickTimer: GAME_CONSTANTS.DIGEST_TICK_INTERVAL,
+    struggleCooldown: 0,
     walkDistance: 0,
     scaleX: 1,
     scaleY: 1,
@@ -349,6 +353,8 @@ export function createInitialSimState(
     vx: 0,
     vz: 0,
     facing: Math.PI / 2,
+    hp: GAME_CONSTANTS.DRAGON_MAX_HP,
+    maxHp: GAME_CONSTANTS.DRAGON_MAX_HP,
     state: 'patrol',
     stateTimer: 0,
     stateDuration: 0,
@@ -362,6 +368,7 @@ export function createInitialSimState(
     wingPhase: 0,
     tailPhase: 0,
     hitFlashTimer: 0,
+    bellyWobble: 0,
     chompHitApplied: false,
     swoopHitApplied: false,
     telegraphType: 'none',
@@ -392,16 +399,17 @@ function damagePlayer(
   state: GameSimState,
   fromX: number,
   fromZ: number,
+  amount: number,
   events: SimEvent[],
 ): void {
   const p = state.player;
-  if (p.invulnTimer > 0 || p.dashTimer > 0 || state.outcome !== 'none') return;
+  if (p.invulnTimer > 0 || p.dashTimer > 0 || p.swallowed || state.outcome !== 'none') return;
 
-  p.hp = Math.max(0, p.hp - 1);
+  p.hp = Math.max(0, p.hp - amount);
   p.invulnTimer = GAME_CONSTANTS.PLAYER_INVULN_DURATION;
   p.hitFlashTimer = 0.22;
-  state.hitstopTimer = 0.06;
-  state.cameraTrauma = Math.min(1, state.cameraTrauma + 0.65);
+  state.hitstopTimer = 0.055;
+  state.cameraTrauma = Math.min(1, state.cameraTrauma + 0.55);
 
   const dx = p.x - fromX;
   const dz = p.z - fromZ;
@@ -420,6 +428,36 @@ function damagePlayer(
   }
 }
 
+function swallowPlayer(state: GameSimState, events: SimEvent[]): void {
+  const p = state.player;
+  const d = state.dragon;
+  if (p.invulnTimer > 0 || p.dashTimer > 0 || p.swallowed || state.outcome !== 'none') return;
+
+  p.swallowed = true;
+  p.hiddenInFern = false;
+  p.escapeProgress = 0;
+  p.digestTickTimer = GAME_CONSTANTS.DIGEST_TICK_INTERVAL;
+  p.struggleCooldown = 0;
+  p.vx = 0;
+  p.vz = 0;
+  p.x = d.x;
+  p.z = d.z;
+
+  d.state = 'swallowing';
+  d.stateTimer = 0;
+  d.stateDuration = 0;
+  d.y = 0;
+  d.jawOpen = 0.1;
+  d.telegraphType = 'none';
+  d.telegraphProgress = 0;
+  d.bellyWobble = 1.0;
+
+  state.hitstopTimer = 0.06;
+  state.cameraTrauma = Math.min(1, state.cameraTrauma + 0.5);
+  state.lastAlertText = 'GULPED! PUNCH & KICK TO ESCAPE!';
+  events.push({ type: 'dragon_swallow', x: d.x, z: d.z, intensity: 1 });
+}
+
 export function stepSimulation(
   state: GameSimState,
   layout: ForestLayout,
@@ -430,10 +468,11 @@ export function stepSimulation(
   const events: SimEvent[] = [];
   const dt = clamp(rawDt, 0, 0.05);
 
-  // Decay visual trauma and hit flashes in real dt
+  // Decay visual trauma, belly wobble, and hit flashes in real dt
   state.cameraTrauma = Math.max(0, state.cameraTrauma - dt * 1.4);
   state.player.hitFlashTimer = Math.max(0, state.player.hitFlashTimer - dt);
   state.dragon.hitFlashTimer = Math.max(0, state.dragon.hitFlashTimer - dt);
+  state.dragon.bellyWobble = Math.max(0, state.dragon.bellyWobble - dt * 2.4);
 
   if (state.phase !== 'playing') {
     // Still animate ambient dragon patrol on title screen so the live world feels alive
@@ -468,6 +507,98 @@ export function stepSimulation(
   state.threatTier = computeThreatTier(state.berriesCollected, state.elapsed);
 
   const p = state.player;
+  const d = state.dragon;
+
+  // Special Swallowed Struggle Loop: player punches & kicks to escape while taking 5 HP/sec ticks
+  // and dealing 5 damage per strike to the dragon!
+  if (p.swallowed) {
+    p.x = d.x;
+    p.z = d.z;
+    p.struggleCooldown = Math.max(0, p.struggleCooldown - dt);
+    p.escapeProgress = Math.max(0, p.escapeProgress - dt * 4.5);
+    d.wingPhase += dt * 5.2;
+    d.tailPhase += dt * 5.8;
+    d.jawOpen = 0.08 + d.bellyWobble * 0.25;
+    state.lastAlertText = 'GULPED! PUNCH & KICK TO ESCAPE!';
+
+    // Digesting tick: deals 5 damage to player per tick interval
+    p.digestTickTimer -= dt;
+    if (p.digestTickTimer <= 0) {
+      p.digestTickTimer += GAME_CONSTANTS.DIGEST_TICK_INTERVAL;
+      p.hp = Math.max(0, p.hp - GAME_CONSTANTS.DIGEST_TICK_DAMAGE);
+      d.bellyWobble = Math.max(d.bellyWobble, 0.45);
+      events.push({ type: 'digest_tick', x: d.x, z: d.z, intensity: 0.45 });
+
+      if (p.hp <= 0) {
+        state.outcome = 'defeat';
+        state.defeatDelayTimer = 0.55;
+        events.push({ type: 'defeat', x: d.x, z: d.z, intensity: 1 });
+        return events;
+      }
+    }
+
+    // Punch or Kick input (also accept Space/dashJustPressed as a quick punch shortcut!)
+    const didPunch = Boolean(input.punchJustPressed || input.dashJustPressed);
+    const didKick = Boolean(input.kickJustPressed);
+
+    if ((didPunch || didKick) && p.struggleCooldown <= 0) {
+      p.struggleCooldown = 0.09;
+      const gain = didKick ? GAME_CONSTANTS.KICK_ESCAPE_GAIN : GAME_CONSTANTS.PUNCH_ESCAPE_GAIN;
+      p.escapeProgress = Math.min(100, p.escapeProgress + gain);
+      // Dragon takes 5 damage when digesting the player and getting punched/kicked
+      d.hp = Math.max(0, d.hp - GAME_CONSTANTS.STRUGGLE_DRAGON_DAMAGE);
+      d.hitFlashTimer = 0.14;
+      d.bellyWobble = 1.0;
+      state.cameraTrauma = Math.min(1, state.cameraTrauma + 0.22);
+      events.push({ type: didKick ? 'kick' : 'punch', x: d.x, z: d.z, intensity: 0.7 });
+
+      // Break free once escape meter fills!
+      if (p.escapeProgress >= 100) {
+        p.swallowed = false;
+        p.escapeProgress = 0;
+        p.invulnTimer = GAME_CONSTANTS.PLAYER_INVULN_DURATION + 0.4;
+        p.stamina = Math.min(p.maxStamina, p.stamina + 40);
+
+        const outX = Math.sin(d.facing);
+        const outZ = Math.cos(d.facing);
+        const popPos = resolveCircleObstacles(
+          d.x + outX * 3.8,
+          d.z + outZ * 3.8,
+          GAME_CONSTANTS.PLAYER_RADIUS,
+          layout.obstacles,
+          layout.arenaRadius,
+        );
+        p.x = popPos.x;
+        p.z = popPos.z;
+        p.vx = outX * 11;
+        p.vz = outZ * 11;
+        p.scaleX = 0.8;
+        p.scaleY = 1.28;
+
+        const dragonStaggered = d.hp <= 0;
+        if (dragonStaggered) {
+          d.hp = d.maxHp;
+          state.score += 200;
+        } else {
+          state.score += 75;
+        }
+
+        d.state = 'recovery';
+        d.stateTimer = 0;
+        d.stateDuration = dragonStaggered ? 4.2 : 2.4;
+        d.attackCooldown = 2.6;
+        d.jawOpen = 0.95;
+        state.cameraTrauma = Math.min(1, state.cameraTrauma + 0.45);
+        state.lastAlertText = '';
+        events.push({ type: 'escape_pop', x: p.x, z: p.z, intensity: 1 });
+      }
+    }
+
+    // Keep stray embers updating while swallowed so they fizzle naturally
+    stepEmberPuffs(state, layout, dt, events);
+    return events;
+  }
+
   p.invulnTimer = Math.max(0, p.invulnTimer - dt);
   p.dashCooldown = Math.max(0, p.dashCooldown - dt);
 
@@ -575,16 +706,16 @@ export function stepSimulation(
       p.scaleY = 1.18;
       events.push({ type: 'pickup', x: berry.x, z: berry.z, intensity: 0.8 });
 
-      // Every 4 berries restores 1 heart if damaged
+      // Every 4 berries restores +40 HP if damaged
       if (state.berriesCollected % 4 === 0 && p.hp < p.maxHp) {
-        p.hp += 1;
+        p.hp = Math.min(p.maxHp, p.hp + GAME_CONSTANTS.BERRY_HEAL_AMOUNT);
         events.push({ type: 'heal', x: p.x, z: p.z, intensity: 0.9 });
       }
 
       if (state.berriesCollected >= state.berriesTarget) {
         state.outcome = 'victory';
         state.phase = 'gameover';
-        state.score += Math.round(p.hp * 250 + Math.max(0, 180 - state.elapsed) * 5);
+        state.score += Math.round(p.hp * 4 + Math.max(0, 180 - state.elapsed) * 5);
         events.push({ type: 'victory', x: p.x, z: p.z, intensity: 1 });
         return events;
       }
@@ -765,9 +896,9 @@ function stepDragonAI(
         }
       }
 
-      // Direct body bump if scout runs right into dragon's snout
+      // Direct grab if scout runs right into dragon's snout
       if (distToPlayer < GAME_CONSTANTS.DRAGON_RADIUS + GAME_CONSTANTS.PLAYER_RADIUS * 0.85) {
-        damagePlayer(state, d.x, d.z, events);
+        swallowPlayer(state, events);
       }
       break;
     }
@@ -811,12 +942,13 @@ function stepDragonAI(
       // Snapping jaw animation
       d.jawOpen = progress < 0.6 ? 1.05 : Math.max(0.05, 1.05 - (progress - 0.6) * 2.6);
 
-      // Chomp hitbox slightly ahead of dragon snout
+      // Chomp grab hitbox slightly ahead of dragon snout -> swallows the player!
       const snoutX = d.x + d.lungeDirX * 1.4;
       const snoutZ = d.z + d.lungeDirZ * 1.4;
-      if (!d.chompHitApplied && distance2D(p.x, p.z, snoutX, snoutZ) < 2.25) {
+      if (!d.chompHitApplied && distance2D(p.x, p.z, snoutX, snoutZ) < 2.35) {
         d.chompHitApplied = true;
-        damagePlayer(state, snoutX, snoutZ, events);
+        swallowPlayer(state, events);
+        break;
       }
 
       if (d.stateTimer >= d.stateDuration) {
@@ -892,7 +1024,7 @@ function stepDragonAI(
         events.push({ type: 'dragon_slam', x: d.x, z: d.z, intensity: 1 });
 
         if (distance2D(p.x, p.z, d.x, d.z) < 3.45) {
-          damagePlayer(state, d.x, d.z, events);
+          damagePlayer(state, d.x, d.z, GAME_CONSTANTS.SWOOP_DAMAGE, events);
         }
       }
 
@@ -987,7 +1119,7 @@ function stepEmberPuffs(
 
     if (distance2D(e.x, e.z, p.x, p.z) < e.radius + GAME_CONSTANTS.PLAYER_RADIUS) {
       e.active = false;
-      damagePlayer(state, e.x, e.z, events);
+      damagePlayer(state, e.x, e.z, GAME_CONSTANTS.EMBER_DAMAGE, events);
     }
   }
 

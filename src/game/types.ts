@@ -10,6 +10,7 @@ export type DragonState =
   | 'windup_swoop'
   | 'swoop'
   | 'windup_puff'
+  | 'swallowing'
   | 'recovery';
 
 export type ThreatTier = 'curious' | 'hungry' | 'frenzied';
@@ -78,6 +79,10 @@ export interface PlayerSim {
   invulnTimer: number;
   hitFlashTimer: number;
   hiddenInFern: boolean;
+  swallowed: boolean;
+  escapeProgress: number;
+  digestTickTimer: number;
+  struggleCooldown: number;
   walkDistance: number;
   scaleX: number;
   scaleY: number;
@@ -90,6 +95,8 @@ export interface DragonSim {
   vx: number;
   vz: number;
   facing: number;
+  hp: number;
+  maxHp: number;
   state: DragonState;
   stateTimer: number;
   stateDuration: number;
@@ -103,6 +110,7 @@ export interface DragonSim {
   wingPhase: number;
   tailPhase: number;
   hitFlashTimer: number;
+  bellyWobble: number;
   chompHitApplied: boolean;
   swoopHitApplied: boolean;
   telegraphType: 'none' | 'lunge' | 'swoop' | 'puff';
@@ -117,6 +125,11 @@ export interface SimEvent {
     | 'hurt'
     | 'dragon_telegraph_lunge'
     | 'dragon_chomp'
+    | 'dragon_swallow'
+    | 'punch'
+    | 'kick'
+    | 'digest_tick'
+    | 'escape_pop'
     | 'dragon_telegraph_swoop'
     | 'dragon_slam'
     | 'dragon_puff'
@@ -152,6 +165,10 @@ export interface HudSnapshot {
   outcome: GameOutcome;
   hp: number;
   maxHp: number;
+  dragonHp: number;
+  dragonMaxHp: number;
+  swallowed: boolean;
+  escapeProgress: number;
   berriesCollected: number;
   berriesTarget: number;
   score: number;
@@ -170,6 +187,8 @@ export interface PlayerInputState {
   moveX: number;
   moveZ: number;
   dashJustPressed: boolean;
+  punchJustPressed?: boolean;
+  kickJustPressed?: boolean;
 }
 
 export interface BestRecords {
@@ -182,6 +201,16 @@ export const GAME_CONSTANTS = {
   ARENA_RADIUS: 33,
   BERRIES_TARGET: 12,
   ACTIVE_BERRIES: 4,
+  PLAYER_MAX_HP: 200,
+  DRAGON_MAX_HP: 100,
+  DIGEST_TICK_DAMAGE: 5,
+  DIGEST_TICK_INTERVAL: 1.0,
+  STRUGGLE_DRAGON_DAMAGE: 5,
+  PUNCH_ESCAPE_GAIN: 14,
+  KICK_ESCAPE_GAIN: 17,
+  SWOOP_DAMAGE: 25,
+  EMBER_DAMAGE: 15,
+  BERRY_HEAL_AMOUNT: 40,
   PLAYER_RADIUS: 0.62,
   PLAYER_SPEED: 7.4,
   PLAYER_DASH_SPEED: 16.5,
@@ -189,7 +218,7 @@ export const GAME_CONSTANTS = {
   PLAYER_DASH_COOLDOWN: 0.52,
   PLAYER_DASH_COST: 34,
   PLAYER_STAMINA_REGEN: 28,
-  PLAYER_INVULN_DURATION: 1.55,
+  PLAYER_INVULN_DURATION: 1.8,
   DRAGON_RADIUS: 1.65,
   OPENING_GRACE_SECONDS: 4.0,
 } as const;

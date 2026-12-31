@@ -29,17 +29,19 @@ test('forest layout spawns player on open path clear of obstacles', () => {
   }
 });
 
-test('game survives opening seconds with zero input', () => {
+test('game starts with 200 player health and survives opening seconds with zero input', () => {
   const layout = generateForestLayout(42);
   const state = createInitialSimState(layout, 'playing', 101);
-  const rand = mulberry32(99);
+  assert.equal(state.player.hp, 200);
+  assert.equal(state.player.maxHp, 200);
 
+  const rand = mulberry32(99);
   for (let i = 0; i < 120; i++) {
     stepSimulation(state, layout, { moveX: 0, moveZ: 0, dashJustPressed: false }, 1 / 30, rand);
   }
 
   assert.equal(state.phase, 'playing');
-  assert.equal(state.player.hp, 3, 'player must survive first 4 seconds without input');
+  assert.equal(state.player.hp, 200, 'player must survive first 4 seconds without input');
 });
 
 test('fern thickets reduce dragon detection radius significantly', () => {
@@ -100,11 +102,10 @@ test('collecting target sunberries triggers dawn victory', () => {
   assert.ok(events.some((e) => e.type === 'victory'));
 });
 
-test('dragon lunge telegraph transitions to active lunge and defeat is reachable', () => {
+test('dragon grab swallows player, digests for 5 damage ticks, and punch/kick deals 5 damage to dragon to escape', () => {
   const layout = generateForestLayout(42);
   const state = createInitialSimState(layout, 'playing', 101);
   state.elapsed = 10; // past opening grace
-  state.player.hp = 1;
   state.dragon.x = state.player.x;
   state.dragon.z = state.player.z - 5;
   state.dragon.state = 'stalk';
@@ -115,9 +116,70 @@ test('dragon lunge telegraph transitions to active lunge and defeat is reachable
   assert.equal(state.dragon.state, 'windup_lunge');
   assert.equal(state.dragon.telegraphType, 'lunge');
 
-  // Advance through windup + lunge + defeat delay while standing still
-  for (let i = 0; i < 60; i++) {
+  // Advance through windup + lunge until dragon grabs and swallows player
+  for (let i = 0; i < 30 && !state.player.swallowed; i++) {
     stepSimulation(state, layout, { moveX: 0, moveZ: 0, dashJustPressed: false }, 0.04, mulberry32(2));
+  }
+  assert.equal(state.player.swallowed, true, 'dragon lunge should swallow player');
+  assert.equal(state.dragon.state, 'swallowing');
+
+  // Wait 1.05s with no struggle -> 1 digest tick deals 5 damage to player (200 -> 195)
+  state.hitstopTimer = 0;
+  for (let i = 0; i < 26; i++) {
+    stepSimulation(state, layout, { moveX: 0, moveZ: 0, dashJustPressed: false }, 0.04, mulberry32(3));
+  }
+  assert.equal(state.player.hp, 195, 'digesting should tick 5 damage on player');
+
+  // Punch once -> dragon takes exactly 5 damage (100 -> 95) and escape progress rises
+  const startDragonHp = state.dragon.hp;
+  const punchEvents = stepSimulation(
+    state,
+    layout,
+    { moveX: 0, moveZ: 0, dashJustPressed: false, punchJustPressed: true },
+    0.04,
+    mulberry32(4),
+  );
+  assert.ok(punchEvents.some((e) => e.type === 'punch'));
+  assert.equal(state.dragon.hp, startDragonHp - 5, 'dragon takes exactly 5 damage per punch while digesting');
+  assert.ok(state.player.escapeProgress > 0);
+
+  // Alternate kicks & punches until player pops free!
+  let escaped = false;
+  for (let i = 0; i < 40 && state.player.swallowed; i++) {
+    // Allow brief struggle cooldown to tick
+    stepSimulation(state, layout, { moveX: 0, moveZ: 0, dashJustPressed: false }, 0.05, mulberry32(5));
+    stepSimulation(state, layout, { moveX: 0, moveZ: 0, dashJustPressed: false }, 0.05, mulberry32(5));
+    const evs = stepSimulation(
+      state,
+      layout,
+      {
+        moveX: 0,
+        moveZ: 0,
+        dashJustPressed: false,
+        punchJustPressed: i % 2 === 0,
+        kickJustPressed: i % 2 === 1,
+      },
+      0.04,
+      mulberry32(6),
+    );
+    if (evs.some((e) => e.type === 'escape_pop')) escaped = true;
+  }
+
+  assert.equal(escaped, true, 'punching and kicking should let player escape');
+  assert.equal(state.player.swallowed, false);
+  assert.equal(state.dragon.state, 'recovery');
+});
+
+test('defeat is reachable when swallowed player reaches 0 HP without escaping', () => {
+  const layout = generateForestLayout(42);
+  const state = createInitialSimState(layout, 'playing', 101);
+  state.player.hp = 5;
+  state.player.swallowed = true;
+  state.player.digestTickTimer = 0.05;
+  state.dragon.state = 'swallowing';
+
+  for (let i = 0; i < 20; i++) {
+    stepSimulation(state, layout, { moveX: 0, moveZ: 0, dashJustPressed: false }, 0.04, mulberry32(8));
   }
   assert.equal(state.player.hp, 0);
   assert.equal(state.outcome, 'defeat');

@@ -18,8 +18,12 @@ interface BeforeInstallPromptEvent extends Event {
 const INITIAL_HUD: HudSnapshot = {
   phase: 'title',
   outcome: 'none',
-  hp: 3,
-  maxHp: 3,
+  hp: GAME_CONSTANTS.PLAYER_MAX_HP,
+  maxHp: GAME_CONSTANTS.PLAYER_MAX_HP,
+  dragonHp: GAME_CONSTANTS.DRAGON_MAX_HP,
+  dragonMaxHp: GAME_CONSTANTS.DRAGON_MAX_HP,
+  swallowed: false,
+  escapeProgress: 0,
   berriesCollected: 0,
   berriesTarget: GAME_CONSTANTS.BERRIES_TARGET,
   score: 0,
@@ -267,6 +271,8 @@ export default function App() {
     engineRef.current?.setVirtualMove(x, z);
   }, []);
   const handleTouchDash = useCallback(() => engineRef.current?.triggerDash(), []);
+  const handlePunch = useCallback(() => engineRef.current?.triggerPunch(), []);
+  const handleKick = useCallback(() => engineRef.current?.triggerKick(), []);
 
   const isCompactLandscape = viewport.width > viewport.height && viewport.height <= 500;
   const isPortrait = viewport.height > viewport.width;
@@ -299,6 +305,8 @@ export default function App() {
         onOpenSettings={handleOpenSettings}
         onTouchMove={handleTouchMove}
         onTouchDash={handleTouchDash}
+        onPunch={handlePunch}
+        onKick={handleKick}
       />
 
       {/* Non-intrusive offline indicator (only shown when network disconnects) */}

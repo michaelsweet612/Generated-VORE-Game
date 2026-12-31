@@ -20,6 +20,8 @@ interface GameHudProps {
   onOpenSettings: () => void;
   onTouchMove: (x: number, z: number) => void;
   onTouchDash: () => void;
+  onPunch: () => void;
+  onKick: () => void;
 }
 
 function HeartSocketIcon({ state, compact }: { state: 'full' | 'empty'; compact?: boolean }) {
@@ -186,6 +188,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   onOpenSettings,
   onTouchMove,
   onTouchDash,
+  onPunch,
+  onKick,
 }) => {
   const threatLabel =
     hud.threatTier === 'frenzied'
@@ -195,11 +199,15 @@ export const GameHud: React.FC<GameHudProps> = ({
         : 'Dragon Curious';
 
   const stickOnRight = settings.handedness === 'right-stick';
+  const hpRatio = hud.maxHp > 0 ? Math.max(0, Math.min(1, hud.hp / hud.maxHp)) : 0;
+  const dragonHpRatio =
+    hud.dragonMaxHp > 0 ? Math.max(0, Math.min(1, hud.dragonHp / hud.dragonMaxHp)) : 0;
+  const escapeRatio = Math.max(0, Math.min(1, hud.escapeProgress / 100));
 
   return (
     <div className="fixed inset-0 pointer-events-none z-10 overflow-hidden safe-area-hud">
-      {/* Subtle crimson edge vignette when scout is down to last heart */}
-      {hud.phase === 'playing' && hud.hp === 1 && (
+      {/* Subtle crimson edge vignette when scout health is low */}
+      {hud.phase === 'playing' && hud.hp <= 45 && (
         <div
           className="fixed inset-0 pointer-events-none"
           style={{
@@ -299,8 +307,8 @@ export const GameHud: React.FC<GameHudProps> = ({
           <div className="w-full text-center pb-0.5">
             <p className="text-[11px] sm:text-sm font-extrabold tracking-wide text-[#f7eedc] hud-text-stroke-sm">
               {showTouchControls
-                ? 'Drag Joystick to Move · Tap Dash · Hide in Ferns · Tap Gear for Controls & Landscape'
-                : 'WASD / Arrows Move · Space Dash · Duck Into Ferns to Hide · P Pause · M Mute'}
+                ? 'Drag Joystick to Move · Tap Dash · Punch & Kick if Gulped · Tap Gear for Settings'
+                : 'WASD / Arrows Move · Space Dash · J/K Punch & Kick if Gulped · P Pause · M Mute'}
             </p>
           </div>
         </div>
@@ -311,24 +319,56 @@ export const GameHud: React.FC<GameHudProps> = ({
         <>
           <div className="fixed top-2.5 inset-x-3 sm:top-3.5 sm:inset-x-4 flex flex-col gap-1.5 pointer-events-none safe-area-hud">
             <div className="flex items-start justify-between gap-2">
-              {/* Top-Left: Hearts + Dash Stamina */}
+              {/* Top-Left: 200 HP Vitality Bar + Dash Stamina */}
               <div className="flex flex-col gap-1.5 pointer-events-none">
                 <div
-                  className={`flex items-center gap-1.5 rounded-xl bg-[rgba(35,26,18,0.86)] border-2 border-[#7b5d3b] shadow-[0_3px_0_rgba(18,13,8,0.85)] ${
+                  className={`flex items-center gap-2 rounded-xl bg-[rgba(35,26,18,0.88)] border-2 border-[#7b5d3b] shadow-[0_3px_0_rgba(18,13,8,0.85)] ${
                     isCompactLandscape ? 'px-2.5 py-1' : 'px-2.5 sm:px-3 py-1.5 sm:py-2'
                   }`}
                 >
-                  <div className="flex items-center gap-0.5 sm:gap-1" aria-label={`Health ${hud.hp} of ${hud.maxHp}`}>
-                    {Array.from({ length: hud.maxHp }).map((_, i) => (
-                      <HeartSocketIcon
-                        key={i}
-                        state={i < hud.hp ? 'full' : 'empty'}
-                        compact={isCompactLandscape}
-                      />
-                    ))}
+                  <div
+                    className="flex items-center gap-1.5"
+                    aria-label={`Health ${hud.hp} of ${hud.maxHp}`}
+                  >
+                    <HeartSocketIcon
+                      state={hud.hp > 0 ? 'full' : 'empty'}
+                      compact={isCompactLandscape}
+                    />
+                    <div
+                      className={`flex flex-col gap-1 ${
+                        isCompactLandscape ? 'min-w-[84px]' : 'min-w-[86px] sm:min-w-[122px]'
+                      }`}
+                    >
+                      <div className="flex items-baseline justify-between gap-1.5 leading-none">
+                        <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#e5cfa3]">
+                          HP
+                        </span>
+                        <span className="font-display text-xs sm:text-sm font-bold text-[#fff1d6] tabular-nums">
+                          {hud.hp}/{hud.maxHp}
+                        </span>
+                      </div>
+                      <div className="relative h-2.5 w-full rounded-full bg-[#1a130c] border border-[#5c442a] overflow-hidden">
+                        {/* Trailing damage ghost bar */}
+                        <div
+                          className="absolute inset-0 bg-[#ffd166] origin-left transition-transform duration-300 ease-out"
+                          style={{ transform: `scaleX(${hpRatio})` }}
+                        />
+                        {/* Crisp live health bar */}
+                        <div
+                          className={`relative h-full origin-left transition-transform duration-100 ${
+                            hud.hp <= 45 ? 'bg-[#ff4d4d]' : 'bg-[#e63946]'
+                          }`}
+                          style={{ transform: `scaleX(${hpRatio})` }}
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <div className="h-5 w-px bg-[#6e5235] mx-1 sm:mx-1.5" />
-                  <div className="flex flex-col gap-1 min-w-[56px] sm:min-w-[88px]">
+                  <div className="h-5 w-px bg-[#6e5235] mx-0.5 sm:mx-1" />
+                  <div
+                    className={`flex flex-col gap-1 ${
+                      isCompactLandscape ? 'min-w-[52px]' : 'min-w-[52px] sm:min-w-[82px]'
+                    }`}
+                  >
                     <span className="text-[10px] font-extrabold uppercase tracking-wider text-[#e5cfa3] leading-none">
                       Dash
                     </span>
@@ -509,8 +549,8 @@ export const GameHud: React.FC<GameHudProps> = ({
             )}
           </div>
 
-          {/* Dragon Attack Telegraph Banner (only during windup) */}
-          {hud.phase === 'playing' && hud.alertText && (
+          {/* Dragon Attack Telegraph Banner (only during windup and not swallowed) */}
+          {hud.phase === 'playing' && !hud.swallowed && hud.alertText && (
             <div
               className={`fixed left-1/2 -translate-x-1/2 px-4 py-1.5 rounded-xl bg-[rgba(148,34,20,0.92)] border-2 border-[#ffd166] shadow-[0_4px_12px_rgba(0,0,0,0.45)] pointer-events-none ${
                 isCompactLandscape ? 'bottom-3' : showTouchControls ? 'bottom-36 sm:bottom-8' : 'bottom-8'
@@ -522,8 +562,115 @@ export const GameHud: React.FC<GameHudProps> = ({
             </div>
           )}
 
+          {/* SWALLOWED ESCAPE OVERLAY (Mash Punch & Kick to Pop Free; -5 Dragon HP/hit, -5 HP/s) */}
+          {hud.phase === 'playing' && hud.swallowed && (
+            <div
+              data-testid="swallow-escape-overlay"
+              className={`fixed inset-x-3 sm:inset-x-6 flex flex-col items-center gap-2.5 sm:flex-row sm:items-end sm:justify-between pointer-events-none safe-area-hud ${
+                isCompactLandscape ? 'bottom-2.5' : 'bottom-3.5 sm:bottom-6'
+              }`}
+            >
+              {/* Escape Status & Dragon HP Meter (top on mobile portrait, centered on landscape/desktop) */}
+              <div
+                className={`order-1 sm:order-2 w-full max-w-sm rounded-2xl bg-[rgba(36,27,19,0.94)] border-2 border-[#f2b84b] shadow-[0_6px_22px_rgba(0,0,0,0.55)] pointer-events-none ${
+                  isCompactLandscape ? 'px-3 py-2' : 'px-4 py-3'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span
+                    className={`font-display font-bold tracking-wide text-[#ffe066] ${
+                      isCompactLandscape ? 'text-xs' : 'text-sm sm:text-base'
+                    }`}
+                  >
+                    GULPED! PUNCH &amp; KICK OUT!
+                  </span>
+                  <span className="font-display text-xs sm:text-sm font-bold text-[#80ed99] tabular-nums">
+                    {hud.escapeProgress}%
+                  </span>
+                </div>
+
+                {/* Escape Progress Bar */}
+                <div className="mt-1.5 h-3.5 w-full rounded-full bg-[#19120b] border border-[#6e5235] overflow-hidden">
+                  <div
+                    className="h-full bg-[#68d379] origin-left transition-transform duration-75"
+                    style={{ transform: `scaleX(${escapeRatio})` }}
+                  />
+                </div>
+
+                {/* Dragon HP Bar (-5 DMG per Punch/Kick) */}
+                <div className="mt-2 flex items-center justify-between text-[11px] font-extrabold text-[#e8d5b0] tabular-nums">
+                  <span>Dragon HP {hud.dragonHp}/{hud.dragonMaxHp}</span>
+                  <span className="text-[#ffb74d]">-5 DMG/hit · -5 HP/s</span>
+                </div>
+                <div className="mt-1 h-2 w-full rounded-full bg-[#19120b] border border-[#5c442a] overflow-hidden">
+                  <div
+                    className="h-full bg-[#f97316] origin-left transition-transform duration-100"
+                    style={{ transform: `scaleX(${dragonHpRatio})` }}
+                  />
+                </div>
+              </div>
+
+              {/* Action Buttons: PUNCH (left) & KICK (right) on sm+, side-by-side row below meter on mobile portrait */}
+              <div className="order-2 sm:contents flex w-full max-w-sm items-center justify-between gap-3">
+                <button
+                  type="button"
+                  aria-label="Punch dragon to escape"
+                  onContextMenu={(e) => e.preventDefault()}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onPunch();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onPunch();
+                    }
+                  }}
+                  className={`sm:order-1 pointer-events-auto cursor-pointer font-display rounded-2xl bg-[#e85d35] hover:bg-[#f26e46] active:scale-95 border-2 border-[#ffe5b4] text-[#fff8e7] font-bold shadow-[0_5px_0_#7c2610,0_8px_18px_rgba(0,0,0,0.45)] flex flex-col items-center justify-center leading-tight transition-transform ${
+                    isCompactLandscape
+                      ? 'w-28 h-16 text-base'
+                      : 'flex-1 sm:flex-none sm:w-32 h-16 sm:h-24 text-lg sm:text-xl'
+                  }`}
+                >
+                  <span>PUNCH</span>
+                  <span className="text-[10px] font-sans font-extrabold tracking-wide text-[#ffdfad]">
+                    J / SPACE
+                  </span>
+                </button>
+
+                <button
+                  type="button"
+                  aria-label="Kick dragon to escape"
+                  onContextMenu={(e) => e.preventDefault()}
+                  onPointerDown={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    onKick();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onKick();
+                    }
+                  }}
+                  className={`sm:order-3 pointer-events-auto cursor-pointer font-display rounded-2xl bg-[#e89d2c] hover:bg-[#f5ad42] active:scale-95 border-2 border-[#fff0c2] text-[#1f1409] font-bold shadow-[0_5px_0_#7d4b12,0_8px_18px_rgba(0,0,0,0.45)] flex flex-col items-center justify-center leading-tight transition-transform ${
+                    isCompactLandscape
+                      ? 'w-28 h-16 text-base'
+                      : 'flex-1 sm:flex-none sm:w-32 h-16 sm:h-24 text-lg sm:text-xl'
+                  }`}
+                >
+                  <span>KICK</span>
+                  <span className="text-[10px] font-sans font-extrabold tracking-wide text-[#472a08]">
+                    K / X
+                  </span>
+                </button>
+              </div>
+            </div>
+          )}
+
           {/* ON-SCREEN TOUCH CONTROLS (Virtual Analog Joystick or D-Pad + Ergonomic Dash Button) */}
-          {hud.phase === 'playing' && showTouchControls && (
+          {hud.phase === 'playing' && !hud.swallowed && showTouchControls && (
             <div
               className={`fixed bottom-3 inset-x-4 sm:bottom-5 sm:inset-x-6 flex items-end justify-between pointer-events-none safe-area-hud ${
                 stickOnRight ? 'flex-row-reverse' : 'flex-row'

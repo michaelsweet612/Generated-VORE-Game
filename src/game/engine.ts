@@ -127,6 +127,8 @@ export class EmberwoodEngine {
   // Input state
   private keysHeld = new Set<string>();
   private dashQueued = false;
+  private punchQueued = false;
+  private kickQueued = false;
   private virtualMoveX = 0;
   private virtualMoveZ = 0;
   private inputBlocked = false;
@@ -369,6 +371,8 @@ export class EmberwoodEngine {
     this.audio.unlock();
     this.keysHeld.clear();
     this.dashQueued = false;
+    this.punchQueued = false;
+    this.kickQueued = false;
     this.virtualMoveX = 0;
     this.virtualMoveZ = 0;
     this.recordsCommittedForRun = false;
@@ -394,6 +398,8 @@ export class EmberwoodEngine {
     this.state.phase = 'paused';
     this.keysHeld.clear();
     this.dashQueued = false;
+    this.punchQueued = false;
+    this.kickQueued = false;
     this.syncBodyDataset();
     this.pushHudSnapshot(true);
   }
@@ -404,6 +410,8 @@ export class EmberwoodEngine {
     this.state.phase = 'playing';
     this.keysHeld.clear();
     this.dashQueued = false;
+    this.punchQueued = false;
+    this.kickQueued = false;
     if (document.activeElement instanceof HTMLElement) {
       document.activeElement.blur();
     }
@@ -415,6 +423,8 @@ export class EmberwoodEngine {
   public returnToTitle(): void {
     this.keysHeld.clear();
     this.dashQueued = false;
+    this.punchQueued = false;
+    this.kickQueued = false;
     this.clearDynamicMeshes();
     this.state = createInitialSimState(this.layout, 'title', 90911);
     this.syncWorldMeshes(0);
@@ -438,6 +448,8 @@ export class EmberwoodEngine {
     if (blocked) {
       this.keysHeld.clear();
       this.dashQueued = false;
+      this.punchQueued = false;
+      this.kickQueued = false;
       this.virtualMoveX = 0;
       this.virtualMoveZ = 0;
     }
@@ -458,6 +470,22 @@ export class EmberwoodEngine {
     this.audio.unlock();
     if (this.state.phase === 'playing') {
       this.dashQueued = true;
+    }
+  }
+
+  public triggerPunch(): void {
+    if (this.inputBlocked) return;
+    this.audio.unlock();
+    if (this.state.phase === 'playing') {
+      this.punchQueued = true;
+    }
+  }
+
+  public triggerKick(): void {
+    if (this.inputBlocked) return;
+    this.audio.unlock();
+    if (this.state.phase === 'playing') {
+      this.kickQueued = true;
     }
   }
 
@@ -518,8 +546,20 @@ export class EmberwoodEngine {
 
     if (this.state.phase === 'playing') {
       this.audio.unlock();
-      if ((code === 'Space' || code === 'ShiftLeft' || code === 'ShiftRight') && !e.repeat) {
-        this.dashQueued = true;
+      if (!e.repeat) {
+        if (code === 'KeyJ' || code === 'KeyZ') {
+          this.punchQueued = true;
+        } else if (code === 'KeyK' || code === 'KeyX') {
+          this.kickQueued = true;
+        } else if (this.state.player.swallowed) {
+          if (code === 'Space') {
+            this.punchQueued = true;
+          } else if (code === 'ShiftLeft' || code === 'ShiftRight') {
+            this.kickQueued = true;
+          }
+        } else if (code === 'Space' || code === 'ShiftLeft' || code === 'ShiftRight') {
+          this.dashQueued = true;
+        }
       }
       this.keysHeld.add(code);
     }
@@ -532,6 +572,8 @@ export class EmberwoodEngine {
   private handleWindowBlur = (): void => {
     this.keysHeld.clear();
     this.dashQueued = false;
+    this.punchQueued = false;
+    this.kickQueued = false;
     this.virtualMoveX = 0;
     this.virtualMoveZ = 0;
   };
@@ -539,6 +581,8 @@ export class EmberwoodEngine {
   private handlePageHide = (): void => {
     this.keysHeld.clear();
     this.dashQueued = false;
+    this.punchQueued = false;
+    this.kickQueued = false;
     this.virtualMoveX = 0;
     this.virtualMoveZ = 0;
     this.audio.suspend();
@@ -548,6 +592,8 @@ export class EmberwoodEngine {
     if (document.hidden) {
       this.keysHeld.clear();
       this.dashQueued = false;
+      this.punchQueued = false;
+      this.kickQueued = false;
       this.virtualMoveX = 0;
       this.virtualMoveZ = 0;
       this.audio.suspend();
@@ -627,9 +673,16 @@ export class EmberwoodEngine {
 
     const dashJustPressed = this.dashQueued;
     this.dashQueued = false;
+    const punchJustPressed = this.punchQueued;
+    this.punchQueued = false;
+    const kickJustPressed = this.kickQueued;
+    this.kickQueued = false;
 
     const prevPhase = this.state.phase;
     const prevHp = this.state.player.hp;
+    const prevDragonHp = this.state.dragon.hp;
+    const prevSwallowed = this.state.player.swallowed;
+    const prevEscape = Math.round(this.state.player.escapeProgress);
     const prevBerries = this.state.berriesCollected;
     const prevHidden = this.state.player.hiddenInFern;
     const prevAlert = this.state.lastAlertText;
@@ -637,7 +690,7 @@ export class EmberwoodEngine {
     const events = stepSimulation(
       this.state,
       this.layout,
-      { moveX, moveZ, dashJustPressed },
+      { moveX, moveZ, dashJustPressed, punchJustPressed, kickJustPressed },
       dt,
     );
 
@@ -670,6 +723,9 @@ export class EmberwoodEngine {
     const importantChange =
       prevPhase !== this.state.phase ||
       prevHp !== this.state.player.hp ||
+      prevDragonHp !== this.state.dragon.hp ||
+      prevSwallowed !== this.state.player.swallowed ||
+      prevEscape !== Math.round(this.state.player.escapeProgress) ||
       prevBerries !== this.state.berriesCollected ||
       prevHidden !== this.state.player.hiddenInFern ||
       prevAlert !== this.state.lastAlertText;
@@ -790,6 +846,81 @@ export class EmberwoodEngine {
           );
         }
         break;
+
+      case 'dragon_swallow':
+        for (let i = 0; i < 18; i++) {
+          const a = (i / 18) * Math.PI * 2;
+          this.spawnParticle(
+            ev.x + Math.cos(a) * 0.9,
+            1.8,
+            ev.z + Math.sin(a) * 0.9,
+            Math.cos(a) * (2.6 + Math.random() * 1.6),
+            2.4 + Math.random() * 1.8,
+            Math.sin(a) * (2.6 + Math.random() * 1.6),
+            0.55,
+            1.2,
+            i % 2 === 0 ? 0xffd166 : 0xfff3d1,
+          );
+        }
+        break;
+
+      case 'punch':
+      case 'kick':
+        for (let i = 0; i < 12; i++) {
+          const a = Math.random() * Math.PI * 2;
+          this.spawnParticle(
+            ev.x + Math.cos(a) * 1.1,
+            1.55 + Math.random() * 0.7,
+            ev.z + Math.sin(a) * 1.1,
+            Math.cos(a) * (3.2 + Math.random() * 2.4),
+            2.2 + Math.random() * 2.2,
+            Math.sin(a) * (3.2 + Math.random() * 2.4),
+            0.42,
+            1.15,
+            ev.type === 'punch'
+              ? i % 2 === 0
+                ? 0xffe066
+                : 0xffffff
+              : i % 2 === 0
+                ? 0xff9f1c
+                : 0x90e0ef,
+          );
+        }
+        break;
+
+      case 'digest_tick':
+        for (let i = 0; i < 7; i++) {
+          const a = Math.random() * Math.PI * 2;
+          this.spawnParticle(
+            ev.x + Math.cos(a) * 0.9,
+            1.35,
+            ev.z + Math.sin(a) * 0.9,
+            Math.cos(a) * 1.5,
+            1.6 + Math.random() * 1.0,
+            Math.sin(a) * 1.5,
+            0.48,
+            0.85,
+            i % 2 === 0 ? 0xfbbf24 : 0x95d5b2,
+          );
+        }
+        break;
+
+      case 'escape_pop':
+        for (let i = 0; i < 26; i++) {
+          const a = (i / 26) * Math.PI * 2;
+          this.spawnParticle(
+            ev.x,
+            1.6,
+            ev.z,
+            Math.cos(a) * (4.0 + Math.random() * 2.8),
+            3.2 + Math.random() * 2.6,
+            Math.sin(a) * (4.0 + Math.random() * 2.8),
+            0.68,
+            1.35,
+            i % 3 === 0 ? 0xffe066 : i % 3 === 1 ? 0x80ed99 : 0xffffff,
+          );
+        }
+        break;
     }
   }
 
@@ -874,6 +1005,7 @@ export class EmberwoodEngine {
     const d = this.state.dragon;
 
     // 1. Scout rig transform + walk gait + squash-stretch + crouch in fern
+    this.scoutRig.root.visible = !p.swallowed;
     this.scoutRig.root.position.set(p.x, 0, p.z);
     this.scoutRig.root.rotation.y = p.facing;
 
@@ -905,22 +1037,40 @@ export class EmberwoodEngine {
     const dragonBob = d.y > 0.2 ? 0 : Math.abs(Math.sin(d.wingPhase * 0.85)) * 0.16;
     this.dragonRig.bodyGroup.position.y = d.y + dragonBob;
 
-    // Pitch body forward on lunge or dive
+    // Cartoon puffed wobble while player punches & kicks to break free
+    const wobbleLerp = 1 - Math.exp(-14 * (dt || 0.016));
+    if (p.swallowed) {
+      const w = d.bellyWobble;
+      const targetSx = 1.09 + w * 0.15 * Math.sin(this.ambientClock * 42);
+      const targetSy = 1.05 - w * 0.11 * Math.abs(Math.sin(this.ambientClock * 36));
+      const targetSz = 1.09 + w * 0.13 * Math.cos(this.ambientClock * 38);
+      this.dragonRig.bodyGroup.scale.x += (targetSx - this.dragonRig.bodyGroup.scale.x) * wobbleLerp;
+      this.dragonRig.bodyGroup.scale.y += (targetSy - this.dragonRig.bodyGroup.scale.y) * wobbleLerp;
+      this.dragonRig.bodyGroup.scale.z += (targetSz - this.dragonRig.bodyGroup.scale.z) * wobbleLerp;
+    } else {
+      this.dragonRig.bodyGroup.scale.x += (1 - this.dragonRig.bodyGroup.scale.x) * wobbleLerp;
+      this.dragonRig.bodyGroup.scale.y += (1 - this.dragonRig.bodyGroup.scale.y) * wobbleLerp;
+      this.dragonRig.bodyGroup.scale.z += (1 - this.dragonRig.bodyGroup.scale.z) * wobbleLerp;
+    }
+
+    // Pitch body forward on lunge or dive, wiggle slightly when wobbling
     const targetPitch =
-      d.state === 'windup_lunge'
-        ? -0.22
-        : d.state === 'lunge'
-          ? 0.22
-          : d.state === 'swoop'
-            ? 0.38
-            : d.state === 'windup_swoop'
-              ? -0.25
-              : 0;
+      d.state === 'swallowing'
+        ? Math.sin(this.ambientClock * 16) * (0.05 + d.bellyWobble * 0.12)
+        : d.state === 'windup_lunge'
+          ? -0.22
+          : d.state === 'lunge'
+            ? 0.22
+            : d.state === 'swoop'
+              ? 0.38
+              : d.state === 'windup_swoop'
+                ? -0.25
+                : 0;
     this.dragonRig.bodyGroup.rotation.x +=
       (targetPitch - this.dragonRig.bodyGroup.rotation.x) * (1 - Math.exp(-10 * (dt || 0.016)));
 
     // Wing flap
-    const flapAmp = d.y > 0.4 ? 0.72 : d.state === 'windup_lunge' ? 0.48 : 0.22;
+    const flapAmp = d.y > 0.4 ? 0.72 : d.state === 'windup_lunge' ? 0.48 : d.state === 'swallowing' ? 0.34 : 0.22;
     const flap = Math.sin(d.wingPhase) * flapAmp;
     this.dragonRig.leftWing.rotation.z = -0.18 + flap;
     this.dragonRig.rightWing.rotation.z = 0.18 - flap;
@@ -928,13 +1078,18 @@ export class EmberwoodEngine {
     // Hinged lower jaw opening
     this.dragonRig.jawGroup.rotation.x = d.jawOpen * 0.82;
 
-    // Glowing eyes intensify during telegraph windup
+    // Glowing eyes intensify during telegraph windup; flash warm gold on struggle hit
     const isTelegraphing = d.telegraphType !== 'none';
-    this.dragonRig.eyeMaterial.emissiveIntensity = isTelegraphing ? 2.8 : 1.25;
-    this.dragonRig.scaleMaterial.emissive.setHex(isTelegraphing ? 0xff4d00 : 0x000000);
-    this.dragonRig.scaleMaterial.emissiveIntensity = isTelegraphing
-      ? 0.25 + d.telegraphProgress * 0.35
-      : 0;
+    this.dragonRig.eyeMaterial.emissiveIntensity = isTelegraphing || d.hitFlashTimer > 0 ? 2.8 : 1.25;
+    if (d.hitFlashTimer > 0) {
+      this.dragonRig.scaleMaterial.emissive.setHex(0xffe066);
+      this.dragonRig.scaleMaterial.emissiveIntensity = 0.7;
+    } else {
+      this.dragonRig.scaleMaterial.emissive.setHex(isTelegraphing ? 0xff4d00 : 0x000000);
+      this.dragonRig.scaleMaterial.emissiveIntensity = isTelegraphing
+        ? 0.25 + d.telegraphProgress * 0.35
+        : 0;
+    }
 
     // Striding legs & undulating tail
     for (let i = 0; i < this.dragonRig.legs.length; i++) {
@@ -1008,7 +1163,7 @@ export class EmberwoodEngine {
       }
     }
 
-    if (this.state.phase === 'playing' && nearestDist < Infinity) {
+    if (this.state.phase === 'playing' && !p.swallowed && nearestDist < Infinity) {
       this.compassArrow.visible = true;
       this.compassArrow.position.set(p.x, 0, p.z);
       this.compassArrow.rotation.y = Math.atan2(nearestBerryX - p.x, nearestBerryZ - p.z);
@@ -1018,7 +1173,7 @@ export class EmberwoodEngine {
 
     // Show crimson dragon-direction arrow when dragon is within threat distance
     const distDragon = distance2D(p.x, p.z, d.x, d.z);
-    if (this.state.phase === 'playing' && distDragon < 22) {
+    if (this.state.phase === 'playing' && !p.swallowed && distDragon < 22) {
       this.threatArrow.visible = true;
       this.threatArrow.position.set(p.x, 0, p.z);
       this.threatArrow.rotation.y = Math.atan2(d.x - p.x, d.z - p.z);
@@ -1079,15 +1234,26 @@ export class EmberwoodEngine {
     // Subtle zoom-out when dragon approaches or on narrow portrait phone screens
     const threatZoom = distToDragon < 16 ? (16 - distToDragon) * 0.22 : 0;
     const portraitZoom = this.camera.aspect < 0.85 ? (0.85 - this.camera.aspect) * 14 : 0;
-    const lookLeadX = p.vx * 0.22;
-    const lookLeadZ = p.vz * 0.22;
 
-    _camTargetPos.set(
-      p.x + lookLeadX * 0.4,
-      15.5 + (threatZoom + portraitZoom) * 0.85,
-      p.z + 15.8 + (threatZoom + portraitZoom) * 0.9,
-    );
-    _camLookTarget.set(p.x + lookLeadX * 0.5, 0.9, p.z + lookLeadZ * 0.5);
+    if (p.swallowed) {
+      // Keep camera outside in the sunlit woods, framed closely on the wobbling dragon
+      _camTargetPos.set(
+        d.x,
+        11.6 + portraitZoom * 0.7,
+        d.z + 12.2 + portraitZoom * 0.8,
+      );
+      _camLookTarget.set(d.x, 1.85, d.z);
+    } else {
+      const lookLeadX = p.vx * 0.22;
+      const lookLeadZ = p.vz * 0.22;
+
+      _camTargetPos.set(
+        p.x + lookLeadX * 0.4,
+        15.5 + (threatZoom + portraitZoom) * 0.85,
+        p.z + 15.8 + (threatZoom + portraitZoom) * 0.9,
+      );
+      _camLookTarget.set(p.x + lookLeadX * 0.5, 0.9, p.z + lookLeadZ * 0.5);
+    }
 
     this.camera.position.lerp(_camTargetPos, damp);
     _currentLook.lerp(_camLookTarget, damp);
@@ -1106,6 +1272,8 @@ export class EmberwoodEngine {
     document.body.dataset.state = this.state.phase;
     document.body.dataset.outcome = this.state.outcome;
     document.body.dataset.hp = String(this.state.player.hp);
+    document.body.dataset.dragonHp = String(this.state.dragon.hp);
+    document.body.dataset.swallowed = String(this.state.player.swallowed);
     document.body.dataset.berries = String(this.state.berriesCollected);
   }
 
@@ -1128,6 +1296,10 @@ export class EmberwoodEngine {
       outcome: this.state.outcome,
       hp: this.state.player.hp,
       maxHp: this.state.player.maxHp,
+      dragonHp: this.state.dragon.hp,
+      dragonMaxHp: this.state.dragon.maxHp,
+      swallowed: this.state.player.swallowed,
+      escapeProgress: Math.round(this.state.player.escapeProgress),
       berriesCollected: this.state.berriesCollected,
       berriesTarget: this.state.berriesTarget,
       score: Math.round(this.state.score),
