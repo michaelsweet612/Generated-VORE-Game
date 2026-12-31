@@ -26,6 +26,77 @@ export interface DragonRig {
   scaleMaterial: THREE.MeshStandardMaterial;
 }
 
+export interface DragonVisionConeRig {
+  group: THREE.Group;
+  segments: number;
+  fillMesh: THREE.Mesh;
+  fillGeo: THREE.BufferGeometry;
+  fillMat: THREE.MeshBasicMaterial;
+  borderLine: THREE.Line;
+  borderGeo: THREE.BufferGeometry;
+  borderMat: THREE.LineBasicMaterial;
+  dispose: () => void;
+}
+
+export function createDragonVisionCone(segments = 28): DragonVisionConeRig {
+  const group = new THREE.Group();
+
+  // Dynamic triangle fan: vertex 0 = origin, vertices 1..segments+1 = outer clipped arc
+  const fillPositions = new Float32Array((segments + 2) * 3);
+  const indices: number[] = [];
+  for (let i = 0; i < segments; i++) {
+    indices.push(0, i + 1, i + 2);
+  }
+  const fillGeo = new THREE.BufferGeometry();
+  fillGeo.setAttribute('position', new THREE.BufferAttribute(fillPositions, 3));
+  fillGeo.setIndex(indices);
+
+  const fillMat = new THREE.MeshBasicMaterial({
+    color: 0xffb703,
+    transparent: true,
+    opacity: 0.24,
+    side: THREE.DoubleSide,
+    depthWrite: false,
+  });
+  const fillMesh = new THREE.Mesh(fillGeo, fillMat);
+  fillMesh.frustumCulled = false;
+  fillMesh.renderOrder = 2;
+  group.add(fillMesh);
+
+  // Crisp glowing perimeter outline: origin -> ray_0 ... ray_segments -> origin
+  const borderPositions = new Float32Array((segments + 3) * 3);
+  const borderGeo = new THREE.BufferGeometry();
+  borderGeo.setAttribute('position', new THREE.BufferAttribute(borderPositions, 3));
+
+  const borderMat = new THREE.LineBasicMaterial({
+    color: 0xffe066,
+    transparent: true,
+    opacity: 0.85,
+    depthWrite: false,
+  });
+  const borderLine = new THREE.Line(borderGeo, borderMat);
+  borderLine.frustumCulled = false;
+  borderLine.renderOrder = 3;
+  group.add(borderLine);
+
+  return {
+    group,
+    segments,
+    fillMesh,
+    fillGeo,
+    fillMat,
+    borderLine,
+    borderGeo,
+    borderMat,
+    dispose: () => {
+      fillGeo.dispose();
+      fillMat.dispose();
+      borderGeo.dispose();
+      borderMat.dispose();
+    },
+  };
+}
+
 export function createContactShadow(
   shadowMap: THREE.CanvasTexture,
   radius: number,
@@ -458,8 +529,8 @@ export function buildForestEnvironment(
 } {
   const disposables: Array<{ dispose: () => void }> = [];
 
-  // 1. Expansive terrain extending smoothly into horizon fog
-  const groundGeo = new THREE.CircleGeometry(125, 48);
+  // 1. Expansive terrain covering the massive 200m+ braided forest maze smoothly into horizon fog
+  const groundGeo = new THREE.CircleGeometry(225, 48);
   groundGeo.rotateX(-Math.PI / 2);
   const groundMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -474,58 +545,79 @@ export function buildForestEnvironment(
   scene.add(ground);
   disposables.push(groundGeo, groundMat);
 
-  // Subtle winding sandy-ochre woodland trail ring (offset +0.025 on Y to prevent Z-fighting)
-  const trailGeo = new THREE.RingGeometry(15.5, 19.2, 48);
-  trailGeo.rotateX(-Math.PI / 2);
+  // Instanced golden-ochre woodland maze pathways + smooth circular intersection pads
   const trailMat = new THREE.MeshStandardMaterial({
-    color: 0x8b6e49,
+    color: 0x8f7149,
     roughness: 0.95,
     metalness: 0,
     transparent: true,
-    opacity: 0.45,
+    opacity: 0.62,
     polygonOffset: true,
     polygonOffsetFactor: -1,
     polygonOffsetUnits: -1,
   });
-  const trailMesh = new THREE.Mesh(trailGeo, trailMat);
-  trailMesh.position.y = 0.025;
-  trailMesh.receiveShadow = true;
-  scene.add(trailMesh);
-  disposables.push(trailGeo, trailMat);
+  const corridorGeo = new THREE.PlaneGeometry(5.6, 1.0);
+  corridorGeo.rotateX(-Math.PI / 2);
+  const padGeo = new THREE.CircleGeometry(3.45, 16);
+  padGeo.rotateX(-Math.PI / 2);
+  disposables.push(trailMat, corridorGeo, padGeo);
 
-  // Center glade stone circle hearth pad
-  const gladeGeo = new THREE.CircleGeometry(6.2, 32);
-  gladeGeo.rotateX(-Math.PI / 2);
-  const gladeMat = new THREE.MeshStandardMaterial({
-    color: 0x7e6b4f,
-    roughness: 0.94,
-    transparent: true,
-    opacity: 0.35,
-  });
-  const glade = new THREE.Mesh(gladeGeo, gladeMat);
-  glade.position.set(0, 0.02, 0.6);
-  glade.receiveShadow = true;
-  scene.add(glade);
-  disposables.push(gladeGeo, gladeMat);
+  const dummy = new THREE.Object3D();
+  if (layout.corridors.length > 0) {
+    const corridorInst = new THREE.InstancedMesh(corridorGeo, trailMat, layout.corridors.length);
+    corridorInst.receiveShadow = true;
+    for (let i = 0; i < layout.corridors.length; i++) {
+      const c = layout.corridors[i];
+      const mx = (c.ax + c.bx) * 0.5;
+      const mz = (c.az + c.bz) * 0.5;
+      const dx = c.bx - c.ax;
+      const dz = c.bz - c.az;
+      const len = Math.hypot(dx, dz);
+      dummy.position.set(mx, 0.024, mz);
+      dummy.rotation.set(0, Math.atan2(dx, dz), 0);
+      dummy.scale.set(1, 1, len);
+      dummy.updateMatrix();
+      corridorInst.setMatrixAt(i, dummy.matrix);
+    }
+    corridorInst.instanceMatrix.needsUpdate = true;
+    corridorInst.computeBoundingSphere();
+    scene.add(corridorInst);
+  }
 
-  // 2. Instanced Pine Forest (interior trees + dense perimeter timberline)
+  if (layout.nodes.length > 0) {
+    const padInst = new THREE.InstancedMesh(padGeo, trailMat, layout.nodes.length);
+    padInst.receiveShadow = true;
+    for (let i = 0; i < layout.nodes.length; i++) {
+      const n = layout.nodes[i];
+      dummy.position.set(n.x, 0.027, n.z);
+      dummy.rotation.set(0, 0, 0);
+      dummy.scale.setScalar(n.isSpawnHouse ? 1.55 : 1.0);
+      dummy.updateMatrix();
+      padInst.setMatrixAt(i, dummy.matrix);
+    }
+    padInst.instanceMatrix.needsUpdate = true;
+    padInst.computeBoundingSphere();
+    scene.add(padInst);
+  }
+
+  // 2. Instanced Pine Forest (maze hedge trees + dense outer timberline)
   const interiorTrees = layout.obstacles.filter((o) => o.kind === 'tree');
   const totalTrees = interiorTrees.length + layout.perimeterTrees.length;
 
-  const trunkGeo = new THREE.CylinderGeometry(0.28, 0.48, 2.6, 8);
-  trunkGeo.translate(0, 1.3, 0);
+  const trunkGeo = new THREE.CylinderGeometry(0.32, 0.54, 2.8, 7);
+  trunkGeo.translate(0, 1.4, 0);
   const trunkMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
     map: textures.barkMap,
     roughness: 0.9,
   });
 
-  const foliage1Geo = new THREE.ConeGeometry(2.15, 3.4, 9);
-  foliage1Geo.translate(0, 3.3, 0);
-  const foliage2Geo = new THREE.ConeGeometry(1.7, 3.1, 9);
-  foliage2Geo.translate(0, 5.1, 0);
-  const foliage3Geo = new THREE.ConeGeometry(1.15, 2.5, 9);
-  foliage3Geo.translate(0, 6.7, 0);
+  const foliage1Geo = new THREE.ConeGeometry(2.45, 3.8, 8);
+  foliage1Geo.translate(0, 3.5, 0);
+  const foliage2Geo = new THREE.ConeGeometry(1.9, 3.3, 8);
+  foliage2Geo.translate(0, 5.4, 0);
+  const foliage3Geo = new THREE.ConeGeometry(1.25, 2.6, 8);
+  foliage3Geo.translate(0, 7.1, 0);
 
   const foliageMat = new THREE.MeshStandardMaterial({
     color: 0xffffff,
@@ -544,7 +636,6 @@ export function buildForestEnvironment(
   trunkInst.receiveShadow = true;
   f1Inst.receiveShadow = true;
 
-  const dummy = new THREE.Object3D();
   const color = new THREE.Color();
   const pinePalette = [0x1f522e, 0x265e33, 0x194227, 0x316632, 0x224d33];
 
@@ -552,7 +643,7 @@ export function buildForestEnvironment(
   for (const t of interiorTrees) {
     dummy.position.set(t.x, 0, t.z);
     dummy.rotation.set(0, t.rotation, 0);
-    dummy.scale.set(t.scale, t.scale * 1.04, t.scale);
+    dummy.scale.set(t.scale, t.scale * 1.05, t.scale);
     dummy.updateMatrix();
     trunkInst.setMatrixAt(idx, dummy.matrix);
     f1Inst.setMatrixAt(idx, dummy.matrix);
@@ -591,83 +682,172 @@ export function buildForestEnvironment(
   }
   disposables.push(trunkGeo, trunkMat, foliage1Geo, foliage2Geo, foliage3Geo, foliageMat);
 
-  // 3. Composite Mossy Boulders & Stumps
+  // 3. Instanced Mossy Boulders (fast batched draw calls across the entire maze!)
   const rockMat = new THREE.MeshStandardMaterial({ color: 0x6f7572, roughness: 0.88, metalness: 0.05 });
   const mossCapMat = new THREE.MeshStandardMaterial({ color: 0x4f7d3a, roughness: 0.94 });
-  const stumpTopMat = new THREE.MeshStandardMaterial({ color: 0xc29564, roughness: 0.82 });
   const rockGeo = new THREE.DodecahedronGeometry(1.0, 0);
   const sideRockGeo = new THREE.DodecahedronGeometry(0.62, 0);
-  const stumpGeo = new THREE.CylinderGeometry(0.75, 0.96, 1.05, 10);
-  stumpGeo.translate(0, 0.525, 0);
-  disposables.push(rockMat, mossCapMat, stumpTopMat, rockGeo, sideRockGeo, stumpGeo);
+  disposables.push(rockMat, mossCapMat, rockGeo, sideRockGeo);
 
-  for (const ob of layout.obstacles) {
-    if (ob.kind === 'boulder') {
-      const grp = new THREE.Group();
-      grp.position.set(ob.x, 0, ob.z);
-      grp.rotation.y = ob.rotation;
-      const main = new THREE.Mesh(rockGeo, rockMat);
-      main.scale.set(ob.radius * 0.95, ob.radius * 0.65, ob.radius * 0.88);
-      main.position.y = ob.radius * 0.45;
-      main.castShadow = true;
-      main.receiveShadow = true;
-      grp.add(main);
+  const boulders = layout.obstacles.filter((o) => o.kind === 'boulder');
+  if (boulders.length > 0) {
+    const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, boulders.length);
+    const mossInst = new THREE.InstancedMesh(rockGeo, mossCapMat, boulders.length);
+    rockInst.castShadow = true;
+    rockInst.receiveShadow = true;
 
-      const side = new THREE.Mesh(sideRockGeo, rockMat);
-      side.position.set(ob.radius * 0.55, ob.radius * 0.28, ob.radius * 0.32);
-      side.scale.setScalar(ob.scale);
-      side.castShadow = true;
-      grp.add(side);
+    for (let i = 0; i < boulders.length; i++) {
+      const ob = boulders[i];
+      dummy.position.set(ob.x, ob.radius * 0.48, ob.z);
+      dummy.rotation.set(0, ob.rotation, 0);
+      dummy.scale.set(ob.radius * 0.96, ob.radius * 0.72, ob.radius * 0.9);
+      dummy.updateMatrix();
+      rockInst.setMatrixAt(i, dummy.matrix);
 
-      const moss = new THREE.Mesh(rockGeo, mossCapMat);
-      moss.scale.set(ob.radius * 0.72, ob.radius * 0.22, ob.radius * 0.68);
-      moss.position.set(-0.08, ob.radius * 0.86, 0.05);
-      grp.add(moss);
-
-      scene.add(grp);
-    } else if (ob.kind === 'stump' && !(ob.x === 0 && Math.abs(ob.z + 2.2) < 0.2)) {
-      const grp = new THREE.Group();
-      grp.position.set(ob.x, 0, ob.z);
-      grp.rotation.y = ob.rotation;
-      const trunk = new THREE.Mesh(stumpGeo, trunkMat);
-      trunk.scale.setScalar(ob.scale);
-      trunk.castShadow = true;
-      trunk.receiveShadow = true;
-      grp.add(trunk);
-
-      const topDisc = new THREE.Mesh(new THREE.CircleGeometry(0.72 * ob.scale, 10), stumpTopMat);
-      topDisc.rotation.x = -Math.PI / 2;
-      topDisc.position.y = 1.06 * ob.scale;
-      grp.add(topDisc);
-
-      scene.add(grp);
+      dummy.position.set(ob.x, ob.radius * 0.95, ob.z);
+      dummy.scale.set(ob.radius * 0.72, ob.radius * 0.24, ob.radius * 0.68);
+      dummy.updateMatrix();
+      mossInst.setMatrixAt(i, dummy.matrix);
     }
+    rockInst.instanceMatrix.needsUpdate = true;
+    mossInst.instanceMatrix.needsUpdate = true;
+    rockInst.computeBoundingSphere();
+    mossInst.computeBoundingSphere();
+    scene.add(rockInst, mossInst);
   }
 
-  // 4. Spawn Landmark: Cozy Campfire Hearth + Tall Woodland Lantern Archway at (0, -2.2)
-  const hearthGroup = new THREE.Group();
-  hearthGroup.position.set(0, 0, -2.2);
+  // 4A. Spawn Dead-End Landmark: Cozy Storybook Woodland Cottage at layout.cottagePos (facing North -Z!)
+  const cottageGroup = new THREE.Group();
+  cottageGroup.position.set(layout.cottagePos.x, 0, layout.cottagePos.z);
+  cottageGroup.rotation.y = Math.PI; // Front door & lantern porch face North toward the scout & trail!
 
-  // Stone ring
+  const plasterMat = new THREE.MeshStandardMaterial({ color: 0xf0e1c6, roughness: 0.88 });
+  const timberMat = new THREE.MeshStandardMaterial({ color: 0x5c3c22, roughness: 0.85 });
+  const roofMat = new THREE.MeshStandardMaterial({ color: 0x9c422c, roughness: 0.78 });
+  const windowGlowMat = new THREE.MeshStandardMaterial({
+    color: 0xffe8a3,
+    emissive: 0xffb703,
+    emissiveIntensity: 1.5,
+    roughness: 0.25,
+  });
+  const doorMat = new THREE.MeshStandardMaterial({ color: 0x6f4525, roughness: 0.8 });
+  disposables.push(plasterMat, timberMat, roofMat, windowGlowMat, doorMat);
+
+  // Stone foundation plinth
+  const foundation = new THREE.Mesh(new THREE.BoxGeometry(5.2, 0.45, 4.1), rockMat);
+  foundation.position.y = 0.225;
+  foundation.receiveShadow = true;
+  cottageGroup.add(foundation);
+
+  // Main plaster house body
+  const cabinBody = new THREE.Mesh(new THREE.BoxGeometry(4.7, 2.35, 3.6), plasterMat);
+  cabinBody.position.y = 1.62;
+  cabinBody.castShadow = true;
+  cabinBody.receiveShadow = true;
+  cottageGroup.add(cabinBody);
+
+  // Timber corner framing posts
+  const cornerPostGeo = new THREE.BoxGeometry(0.28, 2.45, 0.28);
+  for (const [cx, cz] of [
+    [-2.32, -1.76],
+    [2.32, -1.76],
+    [-2.32, 1.76],
+    [2.32, 1.76],
+  ]) {
+    const p = new THREE.Mesh(cornerPostGeo, timberMat);
+    p.position.set(cx, 1.62, cz);
+    cottageGroup.add(p);
+  }
+
+  // Steep storybook pitched gable roof (compact height so scout in front garden stays 100% clear!)
+  const gableShape = new THREE.Shape();
+  gableShape.moveTo(-2.95, 0);
+  gableShape.lineTo(0, 1.95);
+  gableShape.lineTo(2.95, 0);
+  gableShape.closePath();
+  const roofGeo = new THREE.ExtrudeGeometry(gableShape, {
+    depth: 4.5,
+    bevelEnabled: true,
+    bevelThickness: 0.08,
+    bevelSize: 0.08,
+    bevelSegments: 2,
+  });
+  roofGeo.translate(0, 0, -2.25);
+  const roofMesh = new THREE.Mesh(roofGeo, roofMat);
+  roofMesh.position.y = 2.7;
+  roofMesh.castShadow = true;
+  roofMesh.receiveShadow = true;
+  cottageGroup.add(roofMesh);
+
+  // Stone chimney rising through right roof slope
+  const chimney = new THREE.Mesh(new THREE.BoxGeometry(0.75, 1.75, 0.75), rockMat);
+  chimney.position.set(1.5, 4.15, -0.45);
+  chimney.castShadow = true;
+  cottageGroup.add(chimney);
+
+  // Front wooden door + stone step (facing +Z in local cottage space = North in world!)
+  const door = new THREE.Mesh(new THREE.BoxGeometry(1.08, 1.85, 0.16), doorMat);
+  door.position.set(0, 1.38, 1.82);
+  cottageGroup.add(door);
+
+  const doorStep = new THREE.Mesh(new THREE.BoxGeometry(1.75, 0.24, 0.85), rockMat);
+  doorStep.position.set(0, 0.12, 2.28);
+  cottageGroup.add(doorStep);
+
+  // Warm glowing cottage windows flanking the front door + side windows
+  const winGeo = new THREE.BoxGeometry(0.88, 0.85, 0.14);
+  for (const wx of [-1.42, 1.42]) {
+    const frame = new THREE.Mesh(new THREE.BoxGeometry(1.04, 1.0, 0.12), timberMat);
+    frame.position.set(wx, 1.82, 1.8);
+    const pane = new THREE.Mesh(winGeo, windowGlowMat);
+    pane.position.set(wx, 1.82, 1.83);
+    cottageGroup.add(frame, pane);
+  }
+  for (const sx of [-2.36, 2.36]) {
+    const sidePane = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.85, 0.98), windowGlowMat);
+    sidePane.position.set(sx, 1.82, 0);
+    cottageGroup.add(sidePane);
+  }
+
+  // Porch awning + posts + warm welcoming porch lantern
+  const awning = new THREE.Mesh(new THREE.BoxGeometry(2.2, 0.2, 1.25), roofMat);
+  awning.position.set(0, 2.48, 2.32);
+  awning.rotation.x = 0.22;
+  cottageGroup.add(awning);
+
+  for (const px of [-0.95, 0.95]) {
+    const porchPost = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.09, 2.25, 7), timberMat);
+    porchPost.position.set(px, 1.25, 2.75);
+    cottageGroup.add(porchPost);
+  }
+  const porchLantern = new THREE.Mesh(new THREE.OctahedronGeometry(0.2, 0), windowGlowMat);
+  porchLantern.position.set(0, 2.18, 2.68);
+  cottageGroup.add(porchLantern);
+
+  scene.add(cottageGroup);
+  disposables.push(cornerPostGeo, roofGeo, winGeo);
+
+  // 4B. Cozy Campfire Hearth + Tall Woodland Lantern Post beside the Cottage Yard
+  const hearthGroup = new THREE.Group();
+  hearthGroup.position.set(layout.campfirePos.x, 0, layout.campfirePos.z);
+
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2;
     const stone = new THREE.Mesh(sideRockGeo, rockMat);
-    stone.scale.set(0.45, 0.32, 0.45);
-    stone.position.set(Math.cos(a) * 0.92, 0.16, Math.sin(a) * 0.92);
+    stone.scale.set(0.42, 0.3, 0.42);
+    stone.position.set(Math.cos(a) * 0.85, 0.15, Math.sin(a) * 0.85);
     hearthGroup.add(stone);
   }
-  // Crossed logs
-  const logGeo = new THREE.CylinderGeometry(0.11, 0.12, 1.15, 7);
+  const logGeo = new THREE.CylinderGeometry(0.1, 0.11, 1.05, 7);
   logGeo.rotateZ(Math.PI / 2);
   for (let i = 0; i < 3; i++) {
     const log = new THREE.Mesh(logGeo, trunkMat);
-    log.position.y = 0.16;
+    log.position.y = 0.15;
     log.rotation.y = (i * Math.PI) / 3;
     hearthGroup.add(log);
   }
-  // Stylized glowing campfire flame
-  const flameGeo = new THREE.ConeGeometry(0.42, 1.05, 7);
-  flameGeo.translate(0, 0.52, 0);
+  const flameGeo = new THREE.ConeGeometry(0.38, 0.98, 7);
+  flameGeo.translate(0, 0.49, 0);
   const flameMat = new THREE.MeshStandardMaterial({
     color: 0xffb703,
     emissive: 0xff6b00,
@@ -675,34 +855,24 @@ export function buildForestEnvironment(
     roughness: 0.3,
   });
   const campfireFlame = new THREE.Mesh(flameGeo, flameMat);
-  campfireFlame.position.y = 0.2;
+  campfireFlame.position.y = 0.18;
   hearthGroup.add(campfireFlame);
 
-  const campfireLight = new THREE.PointLight(0xffa43b, 3.2, 15, 1.6);
-  campfireLight.position.set(0, 1.4, 0);
+  const campfireLight = new THREE.PointLight(0xffa43b, 3.2, 18, 1.5);
+  campfireLight.position.set(0, 1.6, 0);
   hearthGroup.add(campfireLight);
 
-  // Tall wooden lantern post beside campfire (tall silhouette landmark in initial spawn view!)
-  const postMat = trunkMat;
-  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.14, 0.18, 4.6, 8), postMat);
-  post.position.set(-1.15, 2.3, -0.35);
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.13, 0.16, 4.4, 8), trunkMat);
+  post.position.set(-1.05, 2.2, -0.35);
   post.castShadow = true;
   hearthGroup.add(post);
 
-  const crossArm = new THREE.Mesh(new THREE.BoxGeometry(1.35, 0.18, 0.18), postMat);
-  crossArm.position.set(-0.62, 4.25, -0.35);
+  const crossArm = new THREE.Mesh(new THREE.BoxGeometry(1.25, 0.16, 0.16), trunkMat);
+  crossArm.position.set(-0.56, 4.1, -0.35);
   hearthGroup.add(crossArm);
 
-  const hangLantern = new THREE.Mesh(
-    new THREE.OctahedronGeometry(0.28, 0),
-    new THREE.MeshStandardMaterial({
-      color: 0xfff3b0,
-      emissive: 0xffb703,
-      emissiveIntensity: 1.8,
-      roughness: 0.2,
-    }),
-  );
-  hangLantern.position.set(-0.08, 3.85, -0.35);
+  const hangLantern = new THREE.Mesh(new THREE.OctahedronGeometry(0.26, 0), windowGlowMat);
+  hangLantern.position.set(-0.06, 3.72, -0.35);
   hearthGroup.add(hangLantern);
 
   scene.add(hearthGroup);

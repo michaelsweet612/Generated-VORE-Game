@@ -111,12 +111,12 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const groundMap = new THREE.CanvasTexture(gCanvas);
   groundMap.colorSpace = THREE.SRGBColorSpace;
   groundMap.wrapS = groundMap.wrapT = THREE.RepeatWrapping;
-  groundMap.repeat.set(16, 16);
+  groundMap.repeat.set(30, 30);
   groundMap.anisotropy = aniso;
 
   const groundBump = new THREE.CanvasTexture(gbCanvas);
   groundBump.wrapS = groundBump.wrapT = THREE.RepeatWrapping;
-  groundBump.repeat.set(16, 16);
+  groundBump.repeat.set(30, 30);
   groundBump.anisotropy = aniso;
 
   // 2. Pine tree bark texture

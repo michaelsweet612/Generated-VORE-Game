@@ -1,16 +1,18 @@
 import {
   BestRecords,
   DragonSim,
-  EmberPuff,
   FernBush,
   ForestLayout,
   GAME_CONSTANTS,
   GameSimState,
+  MazeNode,
   Obstacle,
   PlayerInputState,
+  PlayerSim,
   SimEvent,
   Sunberry,
   ThreatTier,
+  TrailCorridor,
 } from './types';
 
 export function mulberry32(seed: number): () => number {
@@ -32,21 +34,31 @@ export function distance2D(ax: number, az: number, bx: number, bz: number): numb
   return Math.hypot(bx - ax, bz - az);
 }
 
+export function normalizeAngle(angle: number): number {
+  let a = ((angle + Math.PI) % (Math.PI * 2)) - Math.PI;
+  if (a < -Math.PI) a += Math.PI * 2;
+  return a;
+}
+
 export function lerpAngle(current: number, target: number, alpha: number): number {
-  let diff = ((target - current + Math.PI) % (Math.PI * 2)) - Math.PI;
-  if (diff < -Math.PI) diff += Math.PI * 2;
+  const diff = normalizeAngle(target - current);
   return current + diff * clamp(alpha, 0, 1);
 }
 
 export function computeThreatTier(berriesCollected: number, elapsed: number): ThreatTier {
-  if (berriesCollected >= 8 || elapsed >= 75) return 'frenzied';
-  if (berriesCollected >= 4 || elapsed >= 32) return 'hungry';
+  if (berriesCollected >= 8 || elapsed >= 110) return 'frenzied';
+  if (berriesCollected >= 4 || elapsed >= 48) return 'hungry';
   return 'curious';
 }
 
+export function getDragonVisionRange(tier: ThreatTier, hiddenInFern: boolean): number {
+  const base = tier === 'frenzied' ? 28.0 : tier === 'hungry' ? 25.0 : 22.0;
+  return hiddenInFern ? 2.6 : base;
+}
+
+/** Backwards-compatible alias used by tests & helpers */
 export function getDragonDetectionRadius(tier: ThreatTier, hiddenInFern: boolean): number {
-  const base = tier === 'frenzied' ? 21.5 : tier === 'hungry' ? 18.0 : 14.5;
-  return hiddenInFern ? base * 0.32 : base;
+  return getDragonVisionRange(tier, hiddenInFern);
 }
 
 export function getDragonSpeeds(tier: ThreatTier): {
@@ -56,141 +68,485 @@ export function getDragonSpeeds(tier: ThreatTier): {
   cooldown: number;
 } {
   if (tier === 'frenzied') {
-    return { patrol: 6.2, stalk: 6.45, lunge: 18.2, cooldown: 1.55 };
+    return { patrol: 6.5, stalk: 6.9, lunge: 18.6, cooldown: 1.55 };
   }
   if (tier === 'hungry') {
-    return { patrol: 5.3, stalk: 5.75, lunge: 16.4, cooldown: 2.05 };
+    return { patrol: 5.6, stalk: 6.1, lunge: 16.8, cooldown: 2.05 };
   }
-  return { patrol: 4.5, stalk: 5.05, lunge: 14.8, cooldown: 2.6 };
+  return { patrol: 4.8, stalk: 5.35, lunge: 15.2, cooldown: 2.55 };
 }
 
+/**
+ * Analytical 2D ray-circle intersection. Returns closest hit distance in [0, maxDist]
+ * or maxDist if the ray misses the circle.
+ */
+export function rayCircleDistance(
+  ox: number,
+  oz: number,
+  dx: number,
+  dz: number,
+  cx: number,
+  cz: number,
+  radius: number,
+  maxDist: number,
+): number {
+  const fx = ox - cx;
+  const fz = oz - cz;
+  const b = 2 * (fx * dx + fz * dz);
+  const c = fx * fx + fz * fz - radius * radius;
+  if (c <= 0) return 0; // Ray starts inside obstacle
+  const disc = b * b - 4 * c;
+  if (disc < 0) return maxDist;
+  const sqrtDisc = Math.sqrt(disc);
+  const t1 = (-b - sqrtDisc) * 0.5;
+  if (t1 >= 0 && t1 < maxDist) return t1;
+  return maxDist;
+}
+
+/**
+ * Checks whether a clear line of sight exists between (ax, az) and (bx, bz)
+ * without being blocked by forest maze walls, boulders, or the cottage.
+ */
+export function hasLineOfSight(
+  ax: number,
+  az: number,
+  bx: number,
+  bz: number,
+  obstacles: Obstacle[],
+): boolean {
+  const dx = bx - ax;
+  const dz = bz - az;
+  const dist = Math.hypot(dx, dz);
+  if (dist < 0.001) return true;
+  const ndx = dx / dist;
+  const ndz = dz / dist;
+
+  for (const ob of obstacles) {
+    // Fast bounding-box reject
+    const minX = Math.min(ax, bx) - ob.radius;
+    const maxX = Math.max(ax, bx) + ob.radius;
+    if (ob.x < minX || ob.x > maxX) continue;
+    const minZ = Math.min(az, bz) - ob.radius;
+    const maxZ = Math.max(az, bz) + ob.radius;
+    if (ob.z < minZ || ob.z > maxZ) continue;
+
+    // Slight inward visual radius (0.88) so grazing a tree trunk doesn't unfairly block or leak
+    const hitT = rayCircleDistance(ax, az, ndx, ndz, ob.x, ob.z, ob.radius * 0.88, dist);
+    if (hitT < dist - 0.35) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Casts a single vision cone ray from (ox, oz) along `angle` (atan2(x, z) convention)
+ * and returns the distance to the first blocking obstacle (or `maxDist`).
+ */
+export function castVisionRay(
+  ox: number,
+  oz: number,
+  angle: number,
+  maxDist: number,
+  obstacles: Obstacle[],
+): number {
+  const dx = Math.sin(angle);
+  const dz = Math.cos(angle);
+  let best = maxDist;
+  for (const ob of obstacles) {
+    const hitT = rayCircleDistance(ox, oz, dx, dz, ob.x, ob.z, ob.radius * 0.88, best);
+    if (hitT < best) {
+      best = hitT;
+    }
+  }
+  return Math.max(0.5, best);
+}
+
+/**
+ * True directional vision check: the dragon can ONLY spot the player if:
+ * 1. Player is within vision range,
+ * 2. Player is inside the dragon's forward vision cone (or brushing right against its flank),
+ * 3. Player is not hidden in a fern bush (unless practically stepped on), AND
+ * 4. There is clear unobstructed line-of-sight (no forest tree walls or cottage in between).
+ */
+export function canDragonSeePlayer(
+  dragon: Pick<DragonSim, 'x' | 'z' | 'facing'>,
+  player: Pick<PlayerSim, 'x' | 'z' | 'hiddenInFern'>,
+  tier: ThreatTier,
+  obstacles: Obstacle[],
+): boolean {
+  const dx = player.x - dragon.x;
+  const dz = player.z - dragon.z;
+  const dist = Math.hypot(dx, dz);
+  const range = getDragonVisionRange(tier, player.hiddenInFern);
+  if (dist > range) return false;
+
+  if (player.hiddenInFern) {
+    return hasLineOfSight(dragon.x, dragon.z, player.x, player.z, obstacles);
+  }
+
+  // Tactile bump awareness if player brushes directly against the dragon
+  if (dist <= GAME_CONSTANTS.DRAGON_CLOSE_SENSE_RADIUS) {
+    return hasLineOfSight(dragon.x, dragon.z, player.x, player.z, obstacles);
+  }
+
+  const angleToPlayer = Math.atan2(dx, dz);
+  const angleDiff = Math.abs(normalizeAngle(angleToPlayer - dragon.facing));
+  if (angleDiff > GAME_CONSTANTS.DRAGON_VISION_HALF_ANGLE) {
+    return false;
+  }
+
+  return hasLineOfSight(dragon.x, dragon.z, player.x, player.z, obstacles);
+}
+
+/**
+ * Generates an expansive 11x11 braided woodland maze (176m x 176m interior)
+ * where EVERY forest pathway connects into loops with ZERO dead ends,
+ * plus ONE single dead-end cul-de-sac on the south edge: the Scout's Woodland Cottage spawn!
+ */
 export function generateForestLayout(seed = 20261230): ForestLayout {
   const rand = mulberry32(seed);
+  const cols = GAME_CONSTANTS.MAZE_COLS;
+  const rows = GAME_CONSTANTS.MAZE_ROWS;
+  const cellSize = GAME_CONSTANTS.CELL_SIZE;
+  const halfCols = (cols - 1) * 0.5; // 5
+  const halfRows = (rows - 1) * 0.5; // 5
+  const worldHalfWidth = cols * cellSize * 0.5; // 88
+  const worldMinZ = -rows * cellSize * 0.5; // -88
+  const worldMaxZ = rows * cellSize * 0.5 + cellSize; // +104 (includes cottage hollow)
   const arenaRadius = GAME_CONSTANTS.ARENA_RADIUS;
-  const obstacles: Obstacle[] = [];
-  const ferns: FernBush[] = [];
-  let idCounter = 1;
 
-  // Center glade around (0, 0) radius 8.5 is open for player spawn (0, 3.5) and campfire at (0, -2.5)
-  // Add campfire stump landmark at (0, -2.2) so player spawns facing it across clear path
-  obstacles.push({
-    id: idCounter++,
-    kind: 'stump',
-    x: 0,
-    z: -2.2,
-    radius: 1.25,
-    scale: 1,
-    rotation: 0.4,
-  });
+  const nodeIndex = (c: number, r: number) => r * cols + c;
+  const nodes: MazeNode[] = [];
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      nodes.push({
+        id: nodeIndex(c, r),
+        col: c,
+        row: r,
+        x: (c - halfCols) * cellSize,
+        z: (r - halfRows) * cellSize,
+        neighbors: [],
+      });
+    }
+  }
 
-  // Ring of interior trees and boulders with generous navigable gaps (>= 3.6m between obstacle edges)
-  const targetObstacles = 28;
-  let attempts = 0;
-  while (obstacles.length < targetObstacles && attempts < 600) {
-    attempts++;
-    const angle = rand() * Math.PI * 2;
-    const dist = 9.5 + rand() * (arenaRadius - 13.0);
-    const x = Math.cos(angle) * dist;
-    const z = Math.sin(angle) * dist;
+  const linkNodes = (a: number, b: number) => {
+    if (!nodes[a].neighbors.includes(b)) nodes[a].neighbors.push(b);
+    if (!nodes[b].neighbors.includes(a)) nodes[b].neighbors.push(a);
+  };
 
-    // Keep player spawn corridor clear
-    if (distance2D(x, z, 0, 3.5) < 5.5) continue;
-    // Keep dragon spawn area clear
-    if (distance2D(x, z, 0, -23) < 5.5) continue;
+  const getOrthoCandidates = (id: number): number[] => {
+    const n = nodes[id];
+    const out: number[] = [];
+    if (n.col > 0) out.push(nodeIndex(n.col - 1, n.row));
+    if (n.col < cols - 1) out.push(nodeIndex(n.col + 1, n.row));
+    if (n.row > 0) out.push(nodeIndex(n.col, n.row - 1));
+    if (n.row < rows - 1) out.push(nodeIndex(n.col, n.row + 1));
+    return out;
+  };
 
-    const roll = rand();
-    const kind: Obstacle['kind'] = roll < 0.62 ? 'tree' : roll < 0.9 ? 'boulder' : 'stump';
-    const scale = 0.85 + rand() * 0.35;
-    const radius = kind === 'tree' ? 1.15 * scale : kind === 'boulder' ? 1.45 * scale : 0.95 * scale;
+  // 1. Spanning tree via seeded randomized DFS starting from south-center entry (5, 10)
+  const entryCol = Math.floor(cols / 2); // 5
+  const entryRow = rows - 1; // 10
+  const entryId = nodeIndex(entryCol, entryRow);
+  const visited = new Set<number>([entryId]);
+  const stack: number[] = [entryId];
 
-    let overlaps = false;
-    for (const other of obstacles) {
-      const minClearance = radius + other.radius + 3.4;
-      if (distance2D(x, z, other.x, other.z) < minClearance) {
-        overlaps = true;
-        break;
+  while (stack.length > 0) {
+    const cur = stack[stack.length - 1];
+    const unvisited = getOrthoCandidates(cur).filter((nid) => !visited.has(nid));
+    if (unvisited.length === 0) {
+      stack.pop();
+    } else {
+      const next = unvisited[Math.floor(rand() * unvisited.length)];
+      linkNodes(cur, next);
+      visited.add(next);
+      stack.push(next);
+    }
+  }
+
+  // 2. Braid Pass: eliminate EVERY dead end inside the 11x11 forest maze so every trail loops!
+  for (let id = 0; id < cols * rows; id++) {
+    if (nodes[id].neighbors.length <= 1) {
+      const unlinked = getOrthoCandidates(id).filter(
+        (nid) => !nodes[id].neighbors.includes(nid),
+      );
+      if (unlinked.length > 0) {
+        // Prefer connecting two dead ends together when possible to create crisp loops
+        const deadEndPeers = unlinked.filter((nid) => nodes[nid].neighbors.length <= 1);
+        const pool = deadEndPeers.length > 0 ? deadEndPeers : unlinked;
+        const pick = pool[Math.floor(rand() * pool.length)];
+        linkNodes(id, pick);
       }
     }
-    if (overlaps) continue;
+  }
 
+  // 3. Extra Loop Pass: carve ~22% additional interior connections for scenic multi-loop pathways
+  for (let r = 0; r < rows; r++) {
+    for (let c = 0; c < cols; c++) {
+      const id = nodeIndex(c, r);
+      if (c < cols - 1) {
+        const right = nodeIndex(c + 1, r);
+        if (!nodes[id].neighbors.includes(right) && rand() < 0.22) {
+          linkNodes(id, right);
+        }
+      }
+      if (r < rows - 1) {
+        const down = nodeIndex(c, r + 1);
+        if (!nodes[id].neighbors.includes(down) && rand() < 0.22) {
+          linkNodes(id, down);
+        }
+      }
+    }
+  }
+
+  // Ensure entry node connects nicely east or west in addition to north so exiting the cottage immediately offers looping choices
+  const entryLeft = nodeIndex(entryCol - 1, entryRow);
+  const entryRight = nodeIndex(entryCol + 1, entryRow);
+  linkNodes(entryId, entryLeft);
+  linkNodes(entryId, entryRight);
+
+  // 4. Append the ONE AND ONLY dead end on the map: the Scout's Woodland Cottage Hollow!
+  const spawnNodeId = nodes.length; // 121
+  const spawnNodeX = 0;
+  const spawnNodeZ = (rows - halfRows) * cellSize; // +96
+  nodes.push({
+    id: spawnNodeId,
+    col: entryCol,
+    row: rows,
+    x: spawnNodeX,
+    z: spawnNodeZ,
+    neighbors: [],
+    isSpawnHouse: true,
+  });
+  linkNodes(spawnNodeId, entryId);
+
+  // 5. Build Trail Corridor list for visual golden-dirt pathways
+  const corridors: TrailCorridor[] = [];
+  for (const node of nodes) {
+    for (const nbId of node.neighbors) {
+      if (nbId > node.id) {
+        const nb = nodes[nbId];
+        corridors.push({ ax: node.x, az: node.z, bx: nb.x, bz: nb.z });
+      }
+    }
+  }
+
+  // 6. Build Solid Forest Hedge & Boulder Maze Walls
+  const obstacles: Obstacle[] = [];
+  let idCounter = 1;
+
+  const pushWallTreeOrBoulder = (x: number, z: number, radius: number, allowBoulder: boolean) => {
+    const isBoulder = allowBoulder && rand() < 0.16;
+    const scale = isBoulder ? 0.92 + rand() * 0.2 : 0.95 + rand() * 0.35;
     obstacles.push({
       id: idCounter++,
-      kind,
+      kind: isBoulder ? 'boulder' : 'tree',
       x,
       z,
       radius,
       scale,
       rotation: rand() * Math.PI * 2,
     });
+  };
+
+  // Grid corners (12 x 12) + 2 southern corners of the cottage hollow
+  for (let gr = 0; gr <= rows; gr++) {
+    for (let gc = 0; gc <= cols; gc++) {
+      const x = (gc - cols * 0.5) * cellSize;
+      const z = (gr - rows * 0.5) * cellSize;
+      pushWallTreeOrBoulder(x, z, 2.65, true);
+    }
+  }
+  // Cottage hollow south-west & south-east corners
+  const cottageSouthZ = rows * cellSize * 0.5 + cellSize + 2.5; // +106.5 (extra room behind cottage roof!)
+  pushWallTreeOrBoulder(-cellSize * 0.5, cottageSouthZ, 2.65, false);
+  pushWallTreeOrBoulder(cellSize * 0.5, cottageSouthZ, 2.65, false);
+
+  const addClosedWallSpan = (ax: number, az: number, bx: number, bz: number, allowBoulder = true) => {
+    // 3 evenly spaced blockers at t = 0.25, 0.5, 0.75 (spaced 4m apart, radius 2.55m -> completely airtight!)
+    for (const t of [0.25, 0.5, 0.75]) {
+      const jitter = (rand() - 0.5) * 0.35;
+      const x = ax + (bx - ax) * t + (az === bz ? 0 : jitter);
+      const z = az + (bz - az) * t + (ax === bx ? 0 : jitter);
+      pushWallTreeOrBoulder(x, z, 2.55, allowBoulder);
+    }
+  };
+
+  // Horizontal edges (between row r-1 and row r, for r = 0..rows)
+  for (let r = 0; r <= rows; r++) {
+    const z = (r - rows * 0.5) * cellSize;
+    for (let c = 0; c < cols; c++) {
+      const xLeft = (c - cols * 0.5) * cellSize;
+      const xRight = xLeft + cellSize;
+
+      // Single open south exit from entry cell (5, 10) into Cottage Spawn Hollow
+      if (r === rows && c === entryCol) {
+        continue;
+      }
+
+      const isOuter = r === 0 || r === rows;
+      const connected =
+        !isOuter && nodes[nodeIndex(c, r - 1)].neighbors.includes(nodeIndex(c, r));
+      if (!connected) {
+        addClosedWallSpan(xLeft, z, xRight, z, !isOuter);
+      }
+    }
   }
 
-  // Place 9 hiding fern thickets around mid-forest so the scout can always duck for cover
-  const fernAngles = [0.2, 0.9, 1.6, 2.35, 3.05, 3.8, 4.5, 5.2, 5.85];
-  for (let i = 0; i < fernAngles.length; i++) {
-    const baseAngle = fernAngles[i];
-    for (let tries = 0; tries < 25; tries++) {
-      const a = baseAngle + (rand() - 0.5) * 0.35;
-      const d = 10 + rand() * 16;
-      const x = Math.cos(a) * d;
-      const z = Math.sin(a) * d;
-      if (distance2D(x, z, 0, 3.5) < 4.5) continue;
-      let clear = true;
-      for (const ob of obstacles) {
-        if (distance2D(x, z, ob.x, ob.z) < ob.radius + 2.3) {
-          clear = false;
-          break;
-        }
+  // Vertical edges (between col c-1 and col c, for c = 0..cols)
+  for (let r = 0; r < rows; r++) {
+    const zTop = (r - rows * 0.5) * cellSize;
+    const zBot = zTop + cellSize;
+    for (let c = 0; c <= cols; c++) {
+      const x = (c - cols * 0.5) * cellSize;
+      const isOuter = c === 0 || c === cols;
+      const connected =
+        !isOuter && nodes[nodeIndex(c - 1, r)].neighbors.includes(nodeIndex(c, r));
+      if (!connected) {
+        addClosedWallSpan(x, zTop, x, zBot, !isOuter);
       }
-      for (const f of ferns) {
-        if (distance2D(x, z, f.x, f.z) < 6.5) {
-          clear = false;
-          break;
-        }
-      }
-      if (clear) {
-        ferns.push({
-          id: idCounter++,
-          x,
-          z,
-          radius: 2.05,
-          rotation: rand() * Math.PI * 2,
-        });
+    }
+  }
+
+  // Cottage dead-end hollow enclosure walls (West, East, and South behind the cottage)
+  const hollowNorthZ = rows * cellSize * 0.5; // +88
+  addClosedWallSpan(-cellSize * 0.5, hollowNorthZ, -cellSize * 0.5, cottageSouthZ, false);
+  addClosedWallSpan(cellSize * 0.5, hollowNorthZ, cellSize * 0.5, cottageSouthZ, false);
+  addClosedWallSpan(-cellSize * 0.5, cottageSouthZ, cellSize * 0.5, cottageSouthZ, false);
+
+  // Scout's Woodland Cottage obstacle at dead end + cozy campfire off to the side
+  const spawnPos = { x: 0, z: 91.5 };
+  const cottagePos = { x: 0, z: 100.4, radius: 2.85 };
+  const campfirePos = { x: -3.7, z: 92.2 };
+
+  obstacles.push({
+    id: idCounter++,
+    kind: 'stump', // Rendered as the full 3D Woodland Cottage in models.ts
+    x: cottagePos.x,
+    z: cottagePos.z,
+    radius: cottagePos.radius,
+    scale: 1,
+    rotation: 0,
+  });
+
+  obstacles.push({
+    id: idCounter++,
+    kind: 'stump', // Rendered as the glowing Campfire Hearth in models.ts
+    x: campfirePos.x,
+    z: campfirePos.z,
+    radius: 1.05,
+    scale: 1,
+    rotation: 0.4,
+  });
+
+  // 7. Place 26 lush hiding fern thickets tucked neatly at trail bends & intersections
+  const ferns: FernBush[] = [];
+  const candidateNodes = nodes.filter((n) => !n.isSpawnHouse);
+  // Deterministic shuffle of nodes to pick fern locations across the entire map
+  const shuffled = [...candidateNodes];
+  for (let i = shuffled.length - 1; i > 0; i--) {
+    const j = Math.floor(rand() * (i + 1));
+    const tmp = shuffled[i];
+    shuffled[i] = shuffled[j];
+    shuffled[j] = tmp;
+  }
+
+  for (const n of shuffled) {
+    if (ferns.length >= 26) break;
+    // Tuck fern slightly off-center of node so it feels natural while staying clear of walls
+    const angle = rand() * Math.PI * 2;
+    const fx = n.x + Math.cos(angle) * 2.4;
+    const fz = n.z + Math.sin(angle) * 2.4;
+    if (distance2D(fx, fz, spawnPos.x, spawnPos.z) < 8) continue;
+
+    let clear = true;
+    for (const ob of obstacles) {
+      if (distance2D(fx, fz, ob.x, ob.z) < ob.radius + 2.0) {
+        clear = false;
         break;
       }
     }
-  }
-
-  // Dragon patrol waypoints forming a smooth scenic loop around the woods
-  const waypoints: Array<{ x: number; z: number }> = [];
-  const wpCount = 8;
-  for (let i = 0; i < wpCount; i++) {
-    const a = -Math.PI / 2 + (i / wpCount) * Math.PI * 2;
-    const r = 19 + (i % 2 === 0 ? 4 : -2);
-    waypoints.push({ x: Math.cos(a) * r, z: Math.sin(a) * r });
-  }
-
-  // Dense natural perimeter pine grove outside the playable arena (no boxy walls!)
-  const perimeterTrees: ForestLayout['perimeterTrees'] = [];
-  const rings = [
-    { rMin: arenaRadius + 1.4, rMax: arenaRadius + 4.5, count: 44 },
-    { rMin: arenaRadius + 5.0, rMax: arenaRadius + 11.5, count: 62 },
-    { rMin: arenaRadius + 12.0, rMax: arenaRadius + 21.0, count: 68 },
-  ];
-  for (const ring of rings) {
-    for (let i = 0; i < ring.count; i++) {
-      const a = (i / ring.count) * Math.PI * 2 + (rand() - 0.5) * 0.14;
-      const r = ring.rMin + rand() * (ring.rMax - ring.rMin);
-      perimeterTrees.push({
-        x: Math.cos(a) * r,
-        z: Math.sin(a) * r,
-        scale: 0.95 + rand() * 0.75,
-        rotation: rand() * Math.PI * 2,
-        tint: rand(),
-      });
+    if (!clear) continue;
+    for (const existing of ferns) {
+      if (distance2D(fx, fz, existing.x, existing.z) < 20) {
+        clear = false;
+        break;
+      }
     }
+    if (!clear) continue;
+
+    ferns.push({
+      id: idCounter++,
+      x: fx,
+      z: fz,
+      radius: 2.15,
+      rotation: rand() * Math.PI * 2,
+    });
   }
 
-  return { arenaRadius, obstacles, ferns, waypoints, perimeterTrees };
+  // 8. Scenic outer perimeter pine backdrop beyond the maze walls
+  const perimeterTrees: ForestLayout['perimeterTrees'] = [];
+  const outerHalf = worldHalfWidth + 6;
+  for (let i = 0; i < 160; i++) {
+    const side = i % 4;
+    const t = (rand() * 2 - 1) * (outerHalf + 18);
+    const depth = 6 + rand() * 22;
+    let px = 0;
+    let pz = 0;
+    if (side === 0) {
+      px = t;
+      pz = -outerHalf - depth;
+    } else if (side === 1) {
+      px = t;
+      pz = outerHalf + depth;
+      // Keep cottage hollow clear
+      if (Math.abs(px) < 12 && pz < cottageSouthZ + 5) {
+        pz = cottageSouthZ + 5 + rand() * 14;
+      }
+    } else if (side === 2) {
+      px = -outerHalf - depth;
+      pz = t;
+    } else {
+      px = outerHalf + depth;
+      pz = t;
+    }
+    perimeterTrees.push({
+      x: px,
+      z: pz,
+      scale: 1.05 + rand() * 0.8,
+      rotation: rand() * Math.PI * 2,
+      tint: rand(),
+    });
+  }
+
+  // 9. Ambient title-screen patrol waypoints looping visibly across the southern clearing north of the cottage
+  const waypoints: Array<{ x: number; z: number }> = [
+    { x: -16, z: 80 },
+    { x: 0, z: 80 },
+    { x: 16, z: 80 },
+    { x: 16, z: 64 },
+    { x: 0, z: 64 },
+    { x: -16, z: 64 },
+  ];
+
+  return {
+    arenaRadius,
+    worldHalfWidth,
+    worldMinZ,
+    worldMaxZ,
+    cellSize,
+    spawnPos,
+    cottagePos,
+    campfirePos,
+    nodes,
+    corridors,
+    obstacles,
+    ferns,
+    waypoints,
+    perimeterTrees,
+  };
 }
 
 export function resolveCircleObstacles(
@@ -203,7 +559,7 @@ export function resolveCircleObstacles(
   let rx = x;
   let rz = z;
 
-  for (let pass = 0; pass < 2; pass++) {
+  for (let pass = 0; pass < 3; pass++) {
     for (const ob of obstacles) {
       const dx = rx - ob.x;
       const dz = rz - ob.z;
@@ -245,6 +601,27 @@ export function isPlayerHiddenInFern(
   return false;
 }
 
+export function findNearestMazeNodeId(
+  x: number,
+  z: number,
+  nodes: MazeNode[],
+  excludeSpawnHouse = false,
+): number {
+  let bestId = 0;
+  let bestDistSq = Infinity;
+  for (const n of nodes) {
+    if (excludeSpawnHouse && n.isSpawnHouse) continue;
+    const dx = n.x - x;
+    const dz = n.z - z;
+    const dSq = dx * dx + dz * dz;
+    if (dSq < bestDistSq) {
+      bestDistSq = dSq;
+      bestId = n.id;
+    }
+  }
+  return bestId;
+}
+
 export function spawnSingleSunberry(
   layout: ForestLayout,
   existing: Sunberry[],
@@ -253,17 +630,19 @@ export function spawnSingleSunberry(
   id: number,
   rand: () => number,
 ): Sunberry {
-  for (let tries = 0; tries < 120; tries++) {
-    const angle = rand() * Math.PI * 2;
-    const dist = 5.5 + rand() * (layout.arenaRadius - 9.0);
-    const x = Math.cos(angle) * dist;
-    const z = Math.sin(angle) * dist;
+  const forestNodes = layout.nodes.filter((n) => !n.isSpawnHouse);
+  for (let tries = 0; tries < 100; tries++) {
+    const node = forestNodes[Math.floor(rand() * forestNodes.length)];
+    const jitterAngle = rand() * Math.PI * 2;
+    const jitterR = rand() * 3.0;
+    const x = node.x + Math.cos(jitterAngle) * jitterR;
+    const z = node.z + Math.sin(jitterAngle) * jitterR;
 
-    if (distance2D(x, z, playerX, playerZ) < 6.5 && tries < 80) continue;
+    if (distance2D(x, z, playerX, playerZ) < 12 && tries < 70) continue;
 
     let blocked = false;
     for (const ob of layout.obstacles) {
-      if (distance2D(x, z, ob.x, ob.z) < ob.radius + 1.8) {
+      if (distance2D(x, z, ob.x, ob.z) < ob.radius + 1.6) {
         blocked = true;
         break;
       }
@@ -271,7 +650,7 @@ export function spawnSingleSunberry(
     if (blocked) continue;
 
     for (const b of existing) {
-      if (!b.collected && distance2D(x, z, b.x, b.z) < 7.5) {
+      if (!b.collected && distance2D(x, z, b.x, b.z) < 18) {
         blocked = true;
         break;
       }
@@ -287,11 +666,12 @@ export function spawnSingleSunberry(
     };
   }
 
-  // Fallback safe open point near glade edge
+  // Fallback safe forest intersection
+  const fallback = forestNodes[0] ?? { x: 0, z: 80 };
   return {
     id,
-    x: 6.5,
-    z: 0,
+    x: fallback.x,
+    z: fallback.z,
     collected: false,
     bobOffset: 0,
   };
@@ -306,25 +686,27 @@ export function createInitialSimState(
   let nextId = 100;
   const berries: Sunberry[] = [];
 
-  // Place first berry directly ahead/visible from spawn so the player immediately sees an objective!
+  // Place first golden sunberry right down the welcoming trail from your cottage so you see it immediately!
   berries.push({
     id: nextId++,
-    x: 4.5,
-    z: -4.2,
+    x: 0,
+    z: 81.5,
     collected: false,
     bobOffset: 0,
   });
 
   while (berries.length < GAME_CONSTANTS.ACTIVE_BERRIES) {
-    berries.push(spawnSingleSunberry(layout, berries, 0, 3.5, nextId++, rand));
+    berries.push(
+      spawnSingleSunberry(layout, berries, layout.spawnPos.x, layout.spawnPos.z, nextId++, rand),
+    );
   }
 
-  const player = {
-    x: 0,
-    z: 3.5,
+  const player: PlayerSim = {
+    x: layout.spawnPos.x,
+    z: layout.spawnPos.z,
     vx: 0,
     vz: 0,
-    facing: Math.PI, // facing -Z toward campfire & open clearing
+    facing: Math.PI, // Facing North (-Z) straight down the garden path into the forest maze
     hp: GAME_CONSTANTS.PLAYER_MAX_HP,
     maxHp: GAME_CONSTANTS.PLAYER_MAX_HP,
     stamina: 100,
@@ -346,24 +728,39 @@ export function createInitialSimState(
     scaleY: 1,
   };
 
+  // Start dragon patrolling along a looping forest lane north-east of the cottage entry
+  const startDragonNodeId = findNearestMazeNodeId(16, 48, layout.nodes, true);
+  const startNode = layout.nodes[startDragonNodeId];
+  const initialTargetId =
+    startNode.neighbors.find((nid) => !layout.nodes[nid].isSpawnHouse) ?? startDragonNodeId;
+  const targetNode = layout.nodes[initialTargetId];
+  const startFacing = Math.atan2(targetNode.x - startNode.x, targetNode.z - startNode.z);
+
   const dragon: DragonSim = {
-    x: -14,
+    x: startNode.x,
     y: 0,
-    z: -21,
+    z: startNode.z,
     vx: 0,
     vz: 0,
-    facing: Math.PI / 2,
+    facing: startFacing,
     hp: GAME_CONSTANTS.DRAGON_MAX_HP,
     maxHp: GAME_CONSTANTS.DRAGON_MAX_HP,
     state: 'patrol',
     stateTimer: 0,
     stateDuration: 0,
-    attackCooldown: 3.0,
-    waypointIndex: 1,
-    targetX: layout.waypoints[1]?.x ?? 14,
-    targetZ: layout.waypoints[1]?.z ?? -18,
-    lungeDirX: 0,
-    lungeDirZ: 1,
+    attackCooldown: 2.5,
+    waypointIndex: 0,
+    currentNodeId: startDragonNodeId,
+    prevNodeId: startDragonNodeId,
+    targetNodeId: initialTargetId,
+    playerSpotted: false,
+    lastSeenX: startNode.x,
+    lastSeenZ: startNode.z,
+    loseSightTimer: 0,
+    targetX: targetNode.x,
+    targetZ: targetNode.z,
+    lungeDirX: Math.sin(startFacing),
+    lungeDirZ: Math.cos(startFacing),
     jawOpen: 0.12,
     wingPhase: 0,
     tailPhase: 0,
@@ -448,6 +845,7 @@ function swallowPlayer(state: GameSimState, events: SimEvent[]): void {
   d.stateDuration = 0;
   d.y = 0;
   d.jawOpen = 0.1;
+  d.playerSpotted = true;
   d.telegraphType = 'none';
   d.telegraphProgress = 0;
   d.bellyWobble = 1.0;
@@ -475,7 +873,6 @@ export function stepSimulation(
   state.dragon.bellyWobble = Math.max(0, state.dragon.bellyWobble - dt * 2.4);
 
   if (state.phase !== 'playing') {
-    // Still animate ambient dragon patrol on title screen so the live world feels alive
     if (state.phase === 'title') {
       stepAmbientDragonPatrol(state.dragon, layout, dt);
     }
@@ -510,7 +907,7 @@ export function stepSimulation(
   const d = state.dragon;
 
   // Special Swallowed Struggle Loop: player punches & kicks to escape while taking 5 HP/sec ticks
-  // and dealing 5 damage per strike to the dragon!
+  // and dealing 5 damage per strike to the 1000-HP dragon!
   if (p.swallowed) {
     p.x = d.x;
     p.z = d.z;
@@ -537,7 +934,7 @@ export function stepSimulation(
       }
     }
 
-    // Punch or Kick input (also accept Space/dashJustPressed as a quick punch shortcut!)
+    // Punch or Kick input (Space/dashJustPressed acts as Punch shortcut)
     const didPunch = Boolean(input.punchJustPressed || input.dashJustPressed);
     const didKick = Boolean(input.kickJustPressed);
 
@@ -545,19 +942,18 @@ export function stepSimulation(
       p.struggleCooldown = 0.09;
       const gain = didKick ? GAME_CONSTANTS.KICK_ESCAPE_GAIN : GAME_CONSTANTS.PUNCH_ESCAPE_GAIN;
       p.escapeProgress = Math.min(100, p.escapeProgress + gain);
-      // Dragon takes 5 damage when digesting the player and getting punched/kicked
+      // Dragon takes 5 damage per strike while digesting
       d.hp = Math.max(0, d.hp - GAME_CONSTANTS.STRUGGLE_DRAGON_DAMAGE);
       d.hitFlashTimer = 0.14;
       d.bellyWobble = 1.0;
       state.cameraTrauma = Math.min(1, state.cameraTrauma + 0.22);
       events.push({ type: didKick ? 'kick' : 'punch', x: d.x, z: d.z, intensity: 0.7 });
 
-      // Break free once escape meter fills!
       if (p.escapeProgress >= 100) {
         p.swallowed = false;
         p.escapeProgress = 0;
         p.invulnTimer = GAME_CONSTANTS.PLAYER_INVULN_DURATION + 0.4;
-        p.stamina = Math.min(p.maxStamina, p.stamina + 40);
+        p.stamina = Math.min(p.maxStamina, p.stamina + 45);
 
         const outX = Math.sin(d.facing);
         const outZ = Math.cos(d.facing);
@@ -578,23 +974,23 @@ export function stepSimulation(
         const dragonStaggered = d.hp <= 0;
         if (dragonStaggered) {
           d.hp = d.maxHp;
-          state.score += 200;
+          state.score += 400;
         } else {
           state.score += 75;
         }
 
         d.state = 'recovery';
         d.stateTimer = 0;
-        d.stateDuration = dragonStaggered ? 4.2 : 2.4;
+        d.stateDuration = dragonStaggered ? 4.5 : 2.5;
         d.attackCooldown = 2.6;
         d.jawOpen = 0.95;
+        d.playerSpotted = false;
         state.cameraTrauma = Math.min(1, state.cameraTrauma + 0.45);
         state.lastAlertText = '';
         events.push({ type: 'escape_pop', x: p.x, z: p.z, intensity: 1 });
       }
     }
 
-    // Keep stray embers updating while swallowed so they fizzle naturally
     stepEmberPuffs(state, layout, dt, events);
     return events;
   }
@@ -699,7 +1095,7 @@ export function stepSimulation(
       berry.collected = true;
       activeCount--;
       state.berriesCollected += 1;
-      const nearDragonBonus = distance2D(p.x, p.z, state.dragon.x, state.dragon.z) < 11 ? 50 : 0;
+      const nearDragonBonus = distance2D(p.x, p.z, state.dragon.x, state.dragon.z) < 14 ? 50 : 0;
       state.score += 100 + nearDragonBonus;
       p.stamina = Math.min(p.maxStamina, p.stamina + 35);
       p.scaleX = 0.86;
@@ -715,18 +1111,17 @@ export function stepSimulation(
       if (state.berriesCollected >= state.berriesTarget) {
         state.outcome = 'victory';
         state.phase = 'gameover';
-        state.score += Math.round(p.hp * 4 + Math.max(0, 180 - state.elapsed) * 5);
+        state.score += Math.round(p.hp * 4 + Math.max(0, 240 - state.elapsed) * 5);
         events.push({ type: 'victory', x: p.x, z: p.z, intensity: 1 });
         return events;
       }
     }
   }
 
-  // Keep enough berries spawned on the map up to remaining target
+  // Keep enough berries spawned across the sprawling maze
   const remainingNeeded = state.berriesTarget - state.berriesCollected;
   const desiredActive = Math.min(GAME_CONSTANTS.ACTIVE_BERRIES, remainingNeeded);
   if (activeCount < desiredActive) {
-    // Clean collected entries before spawning new one
     state.berries = state.berries.filter((b) => !b.collected);
     while (state.berries.length < desiredActive) {
       state.berries.push(
@@ -735,13 +1130,13 @@ export function stepSimulation(
     }
   }
 
-  // Step Dragon AI
+  // Step Dragon AI (graph-guided patrol + true directional vision cone + LOS!)
   stepDragonAI(state, layout, dt, events, rand);
 
   // Step Ember Puffs
   stepEmberPuffs(state, layout, dt, events);
 
-  // Passive survival score tick (10 pts/sec reflected smoothly)
+  // Passive survival score tick
   state.score += dt * 5;
 
   return events;
@@ -770,6 +1165,21 @@ function stepAmbientDragonPatrol(
   dragon.jawOpen = 0.14 + Math.sin(dragon.tailPhase) * 0.05;
 }
 
+function chooseNextPatrolNode(
+  dragon: DragonSim,
+  layout: ForestLayout,
+  rand: () => number,
+): number {
+  const cur = layout.nodes[dragon.targetNodeId] ?? layout.nodes[0];
+  // Avoid entering the player's cottage spawn dead-end while casually patrolling
+  const valid = cur.neighbors.filter((nid) => !layout.nodes[nid]?.isSpawnHouse);
+  const pool = valid.length > 0 ? valid : cur.neighbors;
+  const forward = pool.filter((nid) => nid !== dragon.prevNodeId);
+  const choices = forward.length > 0 ? forward : pool;
+  if (choices.length === 0) return cur.id;
+  return choices[Math.floor(rand() * choices.length)];
+}
+
 function stepDragonAI(
   state: GameSimState,
   layout: ForestLayout,
@@ -789,8 +1199,12 @@ function stepDragonAI(
   const toPlayerX = p.x - d.x;
   const toPlayerZ = p.z - d.z;
   const distToPlayer = Math.hypot(toPlayerX, toPlayerZ);
-  const detectRadius = getDragonDetectionRadius(state.threatTier, p.hiddenInFern);
   const inOpeningGrace = state.elapsed < GAME_CONSTANTS.OPENING_GRACE_SECONDS;
+
+  // True directional vision cone + wall-blocked line-of-sight check!
+  const spottedNow =
+    !inOpeningGrace && canDragonSeePlayer(d, p, state.threatTier, layout.obstacles);
+  d.playerSpotted = spottedNow;
 
   d.telegraphType = 'none';
   d.telegraphProgress = 0;
@@ -801,12 +1215,17 @@ function stepDragonAI(
       d.y += (0 - d.y) * (1 - Math.exp(-10 * dt));
       d.jawOpen += (0.12 - d.jawOpen) * (1 - Math.exp(-8 * dt));
 
-      const wp = layout.waypoints[d.waypointIndex % layout.waypoints.length];
-      const dx = wp.x - d.x;
-      const dz = wp.z - d.z;
+      const targetNode = layout.nodes[d.targetNodeId] ?? layout.nodes[0];
+      const dx = targetNode.x - d.x;
+      const dz = targetNode.z - d.z;
       const dist = Math.hypot(dx, dz);
-      if (dist < 2.6) {
-        d.waypointIndex = (d.waypointIndex + 1) % layout.waypoints.length;
+
+      if (dist < 2.6 || d.stateTimer > 12) {
+        const nextId = chooseNextPatrolNode(d, layout, rand);
+        d.prevNodeId = d.currentNodeId;
+        d.currentNodeId = d.targetNodeId;
+        d.targetNodeId = nextId;
+        d.stateTimer = 0;
       } else {
         d.vx = (dx / dist) * speeds.patrol;
         d.vz = (dz / dist) * speeds.patrol;
@@ -819,12 +1238,21 @@ function stepDragonAI(
         );
         d.x = resolved.x;
         d.z = resolved.z;
-        d.facing = lerpAngle(d.facing, Math.atan2(dx, dz), 1 - Math.exp(-6 * dt));
+        // Subtle natural scanning sway while patrolling down trails so the ground vision cone feels alive
+        const scanSway = Math.sin(state.elapsed * 1.4) * 0.16;
+        d.facing = lerpAngle(
+          d.facing,
+          Math.atan2(dx, dz) + scanSway,
+          1 - Math.exp(-6 * dt),
+        );
       }
 
-      if (!inOpeningGrace && distToPlayer < detectRadius) {
+      if (spottedNow) {
         d.state = 'stalk';
         d.stateTimer = 0;
+        d.lastSeenX = p.x;
+        d.lastSeenZ = p.z;
+        d.loseSightTimer = 0;
       }
       break;
     }
@@ -833,16 +1261,36 @@ function stepDragonAI(
       d.y += (0 - d.y) * (1 - Math.exp(-10 * dt));
       d.jawOpen += (0.28 - d.jawOpen) * (1 - Math.exp(-8 * dt));
 
-      // Lose player if they duck into a fern bush and stay out of sniff range
-      if (distToPlayer > detectRadius * 1.35) {
-        d.state = 'patrol';
-        d.stateTimer = 0;
-        break;
+      if (spottedNow) {
+        d.lastSeenX = p.x;
+        d.lastSeenZ = p.z;
+        d.loseSightTimer = 0;
+      } else {
+        // Player broke line of sight (behind maze wall, outside cone, or hid in fern)
+        d.loseSightTimer += dt;
+        const distToLastSeen = distance2D(d.x, d.z, d.lastSeenX, d.lastSeenZ);
+        if (d.loseSightTimer >= 2.6 || distToLastSeen < 2.4) {
+          // Dragon lost the player and returns to patrolling the nearest looping trail!
+          const nearest = findNearestMazeNodeId(d.x, d.z, layout.nodes, true);
+          d.currentNodeId = nearest;
+          d.prevNodeId = nearest;
+          d.targetNodeId = chooseNextPatrolNode(d, layout, rand);
+          d.state = 'patrol';
+          d.stateTimer = 0;
+          d.loseSightTimer = 0;
+          break;
+        }
       }
 
-      if (distToPlayer > 0.1) {
-        d.vx = (toPlayerX / distToPlayer) * speeds.stalk;
-        d.vz = (toPlayerZ / distToPlayer) * speeds.stalk;
+      const goalX = spottedNow ? p.x : d.lastSeenX;
+      const goalZ = spottedNow ? p.z : d.lastSeenZ;
+      const gx = goalX - d.x;
+      const gz = goalZ - d.z;
+      const gDist = Math.hypot(gx, gz);
+
+      if (gDist > 0.1) {
+        d.vx = (gx / gDist) * speeds.stalk;
+        d.vz = (gz / gDist) * speeds.stalk;
         const resolved = resolveCircleObstacles(
           d.x + d.vx * dt,
           d.z + d.vz * dt,
@@ -852,14 +1300,14 @@ function stepDragonAI(
         );
         d.x = resolved.x;
         d.z = resolved.z;
-        d.facing = lerpAngle(d.facing, Math.atan2(toPlayerX, toPlayerZ), 1 - Math.exp(-8 * dt));
+        d.facing = lerpAngle(d.facing, Math.atan2(gx, gz), 1 - Math.exp(-8 * dt));
       }
 
-      // Choose among 3 distinct attack policies when cooldown is ready
-      if (d.attackCooldown <= 0) {
+      // Only initiate ranged/lunge attacks when the dragon ACTUALLY sees the player!
+      if (spottedNow && d.attackCooldown <= 0) {
         const roll = rand();
-        if (distToPlayer < 9.8) {
-          // Policy 1: Line-of-Sight Chomp Lunge
+        if (distToPlayer < 10.5) {
+          // Policy 1: Line-of-Sight Chomp Lunge -> Swallow grab!
           d.state = 'windup_lunge';
           d.stateTimer = 0;
           d.stateDuration = 0.62;
@@ -882,7 +1330,7 @@ function stepDragonAI(
           d.targetZ = p.z;
           d.swoopHitApplied = false;
           events.push({ type: 'dragon_telegraph_swoop', x: p.x, z: p.z, intensity: 0.8 });
-        } else if (state.threatTier !== 'curious' && distToPlayer < 21) {
+        } else if (state.threatTier !== 'curious' && distToPlayer < 22) {
           // Policy 3: Bouncy Ember Puff Barrage
           d.state = 'windup_puff';
           d.stateTimer = 0;
@@ -897,7 +1345,10 @@ function stepDragonAI(
       }
 
       // Direct grab if scout runs right into dragon's snout
-      if (distToPlayer < GAME_CONSTANTS.DRAGON_RADIUS + GAME_CONSTANTS.PLAYER_RADIUS * 0.85) {
+      if (
+        spottedNow &&
+        distToPlayer < GAME_CONSTANTS.DRAGON_RADIUS + GAME_CONSTANTS.PLAYER_RADIUS * 0.85
+      ) {
         swallowPlayer(state, events);
       }
       break;
@@ -908,8 +1359,7 @@ function stepDragonAI(
       d.telegraphProgress = clamp(d.stateTimer / d.stateDuration, 0, 1);
       state.lastAlertText = 'CHOMP INCOMING!';
 
-      // Track player during first half of windup, then lock aim so dodge is fair & skill-based
-      if (d.telegraphProgress < 0.55 && distToPlayer > 0.1) {
+      if (d.telegraphProgress < 0.55 && spottedNow && distToPlayer > 0.1) {
         d.lungeDirX = toPlayerX / distToPlayer;
         d.lungeDirZ = toPlayerZ / distToPlayer;
       }
@@ -939,10 +1389,8 @@ function stepDragonAI(
       d.x = resolved.x;
       d.z = resolved.z;
       d.y = 0;
-      // Snapping jaw animation
       d.jawOpen = progress < 0.6 ? 1.05 : Math.max(0.05, 1.05 - (progress - 0.6) * 2.6);
 
-      // Chomp grab hitbox slightly ahead of dragon snout -> swallows the player!
       const snoutX = d.x + d.lungeDirX * 1.4;
       const snoutZ = d.z + d.lungeDirZ * 1.4;
       if (!d.chompHitApplied && distance2D(p.x, p.z, snoutX, snoutZ) < 2.35) {
@@ -965,17 +1413,10 @@ function stepDragonAI(
       d.telegraphProgress = clamp(d.stateTimer / d.stateDuration, 0, 1);
       state.lastAlertText = 'DRAGON SWOOP!';
 
-      // Follow target loosely during first 45% then lock landing zone for fair evasion
-      if (d.telegraphProgress < 0.45) {
+      if (d.telegraphProgress < 0.45 && spottedNow) {
         const track = 1 - Math.exp(-5.5 * dt);
         d.targetX += (p.x - d.targetX) * track;
         d.targetZ += (p.z - d.targetZ) * track;
-      }
-      // Clamp landing spot within arena
-      const tDist = Math.hypot(d.targetX, d.targetZ);
-      if (tDist > layout.arenaRadius - 2.5) {
-        d.targetX = (d.targetX / tDist) * (layout.arenaRadius - 2.5);
-        d.targetZ = (d.targetZ / tDist) * (layout.arenaRadius - 2.5);
       }
 
       // Rise into the air and glide halfway toward target
@@ -1042,7 +1483,7 @@ function stepDragonAI(
       d.telegraphType = 'puff';
       d.telegraphProgress = clamp(d.stateTimer / d.stateDuration, 0, 1);
       state.lastAlertText = 'EMBER PUFFS!';
-      if (distToPlayer > 0.1) {
+      if (spottedNow && distToPlayer > 0.1) {
         d.lungeDirX = toPlayerX / distToPlayer;
         d.lungeDirZ = toPlayerZ / distToPlayer;
       }
@@ -1082,7 +1523,18 @@ function stepDragonAI(
       d.y += (0 - d.y) * (1 - Math.exp(-12 * dt));
       d.jawOpen = 0.18 + Math.sin(d.stateTimer * 14) * 0.08;
       if (d.stateTimer >= d.stateDuration) {
-        d.state = distToPlayer < detectRadius * 1.2 ? 'stalk' : 'patrol';
+        if (spottedNow) {
+          d.state = 'stalk';
+          d.lastSeenX = p.x;
+          d.lastSeenZ = p.z;
+          d.loseSightTimer = 0;
+        } else {
+          const nearest = findNearestMazeNodeId(d.x, d.z, layout.nodes, true);
+          d.currentNodeId = nearest;
+          d.prevNodeId = nearest;
+          d.targetNodeId = chooseNextPatrolNode(d, layout, rand);
+          d.state = 'patrol';
+        }
         d.stateTimer = 0;
       }
       break;
@@ -1108,7 +1560,7 @@ function stepEmberPuffs(
       continue;
     }
 
-    // Bounce/fizzle on trees & boulders
+    // Bounce/fizzle on maze trees, boulders, & cottage
     for (const ob of layout.obstacles) {
       if (distance2D(e.x, e.z, ob.x, ob.z) < ob.radius + e.radius * 0.75) {
         e.active = false;

@@ -4,16 +4,20 @@ import { WoodlandAudio } from './audio';
 import {
   buildForestEnvironment,
   createDragonModel,
+  createDragonVisionCone,
   createEmberPuffMesh,
   createScoutModel,
   createSunberryMesh,
   DragonRig,
+  DragonVisionConeRig,
   ScoutRig,
 } from './models';
 import {
+  castVisionRay,
   createInitialSimState,
   distance2D,
   generateForestLayout,
+  getDragonVisionRange,
   mergeBestRecords,
   stepSimulation,
 } from './rules';
@@ -24,6 +28,7 @@ import {
   GAME_CONSTANTS,
   GameSimState,
   HudSnapshot,
+  Obstacle,
   SimEvent,
 } from './types';
 
@@ -108,6 +113,9 @@ export class EmberwoodEngine {
 
   private scoutRig: ScoutRig;
   private dragonRig: DragonRig;
+  private visionConeRig: DragonVisionConeRig;
+  private nearbyObstaclesBuf: Obstacle[] = [];
+  private sunLight: THREE.DirectionalLight;
   private berryMeshes = new Map<number, THREE.Group>();
   private emberMeshes = new Map<number, THREE.Group>();
   private compassArrow: THREE.Group;
@@ -172,11 +180,11 @@ export class EmberwoodEngine {
     this.renderer.domElement.setAttribute('data-testid', 'game-canvas');
     container.appendChild(this.renderer.domElement);
 
-    // Scene & crisp golden-hour woodland atmosphere (linear fog keeps foreground rich & vibrant)
+    // Scene & crisp golden-hour woodland atmosphere spanning the massive maze forest
     this.scene = new THREE.Scene();
     const horizonHex = 0x7ea683;
     this.scene.background = new THREE.Color(horizonHex);
-    this.scene.fog = new THREE.Fog(horizonHex, 34, 86);
+    this.scene.fog = new THREE.Fog(horizonHex, 44, 118);
 
     // Mandatory studio environment map on every device
     const pmremGenerator = new THREE.PMREMGenerator(this.renderer);
@@ -184,9 +192,9 @@ export class EmberwoodEngine {
     pmremGenerator.dispose();
 
     // Camera
-    this.camera = new THREE.PerspectiveCamera(44, width / height, 0.5, 190);
-    this.camera.position.set(16, 15.5, 22);
-    this.camera.lookAt(0, 1.5, 0);
+    this.camera = new THREE.PerspectiveCamera(44, width / height, 0.5, 240);
+    this.camera.position.set(14, 16, 114);
+    this.camera.lookAt(0, 1.5, 92);
 
     // 3-point warm/cool outdoor woodland lighting rig
     const hemiLight = new THREE.HemisphereLight(0xcbe8ff, 0x26381c, 0.62);
@@ -194,12 +202,12 @@ export class EmberwoodEngine {
     this.scene.add(hemiLight);
 
     const sunLight = new THREE.DirectionalLight(0xffdca0, 2.25);
-    sunLight.position.set(26, 38, 22);
+    sunLight.position.set(26, 38, 116);
     sunLight.castShadow = !this.isSoftwareGl;
     sunLight.shadow.mapSize.set(1024, 1024);
     sunLight.shadow.camera.near = 6;
-    sunLight.shadow.camera.far = 110;
-    const d = 36;
+    sunLight.shadow.camera.far = 115;
+    const d = 38;
     sunLight.shadow.camera.left = -d;
     sunLight.shadow.camera.right = d;
     sunLight.shadow.camera.top = d;
@@ -207,12 +215,14 @@ export class EmberwoodEngine {
     sunLight.shadow.bias = -0.0005;
     sunLight.shadow.normalBias = 0.02;
     this.scene.add(sunLight);
+    this.scene.add(sunLight.target);
+    this.sunLight = sunLight;
 
     const rimLight = new THREE.DirectionalLight(0xa3c9ff, 0.48);
     rimLight.position.set(-22, 16, -24);
     this.scene.add(rimLight);
 
-    // Procedural textures & forest layout
+    // Procedural textures & massive braided forest maze layout
     this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
     this.layout = generateForestLayout(20261230);
     this.state = createInitialSimState(this.layout, autostart ? 'playing' : 'title', 90911);
@@ -223,12 +233,15 @@ export class EmberwoodEngine {
     this.fernGroups = env.fernGroups;
     this.envDispose = env.dispose;
 
-    // Hero composite rigs
+    // Hero composite rigs + wall-clipped ground Vision Cone
     this.scoutRig = createScoutModel(this.textures);
     this.scene.add(this.scoutRig.root);
 
     this.dragonRig = createDragonModel(this.textures);
     this.scene.add(this.dragonRig.root);
+
+    this.visionConeRig = createDragonVisionCone(28);
+    this.scene.add(this.visionConeRig.group);
 
     // Subtle golden compass pointer at scout's feet pointing to nearest sunberry
     this.compassArrow = new THREE.Group();
@@ -315,14 +328,14 @@ export class EmberwoodEngine {
     if (this.particleMesh.instanceColor) this.particleMesh.instanceColor.needsUpdate = true;
     this.scene.add(this.particleMesh);
 
-    // Seed gentle ambient pollen motes
+    // Seed gentle ambient pollen motes around the cottage spawn hollow
     for (let i = 0; i < 18; i++) {
       const angle = Math.random() * Math.PI * 2;
-      const r = Math.random() * 24;
+      const r = Math.random() * 22;
       this.spawnParticle(
-        Math.cos(angle) * r,
+        this.layout.spawnPos.x + Math.cos(angle) * r,
         0.9 + Math.random() * 3.5,
-        Math.sin(angle) * r,
+        this.layout.spawnPos.z + Math.sin(angle) * r,
         (Math.random() - 0.5) * 0.4,
         0.15 + Math.random() * 0.2,
         (Math.random() - 0.5) * 0.4,
@@ -332,11 +345,12 @@ export class EmberwoodEngine {
       );
     }
 
-    // On title screen, showcase dragon prominently across the sunny right clearing trail
+    // On title screen, showcase the dragon & its ground vision cone clearly at the first cross-trail just ahead of the cottage!
     if (!autostart) {
-      this.state.dragon.x = 11.5;
-      this.state.dragon.z = -10.5;
-      this.state.dragon.facing = -2.2;
+      this.state.dragon.x = 6.2;
+      this.state.dragon.z = 80.0;
+      this.state.dragon.facing = -Math.PI * 0.62;
+      this.state.dragon.waypointIndex = 0;
     }
 
     // Sync initial meshes, camera, and paint frame 0 immediately (avoids blank frame on mobile/software WebGL)
@@ -427,6 +441,10 @@ export class EmberwoodEngine {
     this.kickQueued = false;
     this.clearDynamicMeshes();
     this.state = createInitialSimState(this.layout, 'title', 90911);
+    this.state.dragon.x = 6.2;
+    this.state.dragon.z = 80.0;
+    this.state.dragon.facing = -Math.PI * 0.62;
+    this.state.dragon.waypointIndex = 0;
     this.syncWorldMeshes(0);
     this.syncBodyDataset();
     this.pushHudSnapshot(true);
@@ -681,6 +699,7 @@ export class EmberwoodEngine {
     const prevPhase = this.state.phase;
     const prevHp = this.state.player.hp;
     const prevDragonHp = this.state.dragon.hp;
+    const prevSpotted = this.state.dragon.playerSpotted;
     const prevSwallowed = this.state.player.swallowed;
     const prevEscape = Math.round(this.state.player.escapeProgress);
     const prevBerries = this.state.berriesCollected;
@@ -724,6 +743,7 @@ export class EmberwoodEngine {
       prevPhase !== this.state.phase ||
       prevHp !== this.state.player.hp ||
       prevDragonHp !== this.state.dragon.hp ||
+      prevSpotted !== this.state.dragon.playerSpotted ||
       prevSwallowed !== this.state.player.swallowed ||
       prevEscape !== Math.round(this.state.player.escapeProgress) ||
       prevBerries !== this.state.berriesCollected ||
@@ -1203,7 +1223,14 @@ export class EmberwoodEngine {
       }
     }
 
-    // 6. Campfire gentle flicker & subtle fern breeze sway
+    // 6. Wall-clipped Dragon Ground Vision Cone (visual truth matches LOS gameplay 1:1!)
+    this.updateDragonVisionCone();
+
+    // 7. Keep directional sun shadow frustum centered on scout across the huge 200m forest
+    this.sunLight.position.set(p.x + 26, 38, p.z + 22);
+    this.sunLight.target.position.set(p.x, 0, p.z);
+
+    // 8. Campfire gentle flicker & subtle fern breeze sway
     const flicker = 1 + Math.sin(this.ambientClock * 11) * 0.1 + Math.cos(this.ambientClock * 17) * 0.06;
     this.campfireFlame.scale.set(1, flicker, 1);
     this.campfireLight.intensity = 3.0 * flicker;
@@ -1213,14 +1240,80 @@ export class EmberwoodEngine {
     }
   }
 
+  private updateDragonVisionCone(): void {
+    const p = this.state.player;
+    const d = this.state.dragon;
+    const rig = this.visionConeRig;
+
+    // Hide ground cone while player is swallowed or dragon is soaring overhead
+    if (p.swallowed || d.y > 2.5) {
+      rig.group.visible = false;
+      return;
+    }
+
+    rig.group.visible = true;
+    const visionRange = getDragonVisionRange(this.state.threatTier, false);
+    const halfAngle = GAME_CONSTANTS.DRAGON_VISION_HALF_ANGLE;
+    const isAlert =
+      d.playerSpotted ||
+      d.state === 'stalk' ||
+      d.state === 'windup_lunge' ||
+      d.state === 'lunge';
+
+    rig.fillMat.color.setHex(isAlert ? 0xff3b30 : 0xffb703);
+    rig.fillMat.opacity = isAlert ? 0.34 : 0.24;
+    rig.borderMat.color.setHex(isAlert ? 0xff7b6b : 0xffe066);
+    rig.borderMat.opacity = isAlert ? 0.94 : 0.82;
+
+    // Pre-filter obstacles within visionRange + 4.5m once per frame for fast 29-ray clipping
+    const nearby = this.nearbyObstaclesBuf;
+    nearby.length = 0;
+    const maxCheckSq = (visionRange + 4.5) * (visionRange + 4.5);
+    for (let i = 0; i < this.layout.obstacles.length; i++) {
+      const ob = this.layout.obstacles[i];
+      const dx = ob.x - d.x;
+      const dz = ob.z - d.z;
+      if (dx * dx + dz * dz <= maxCheckSq) {
+        nearby.push(ob);
+      }
+    }
+
+    const fillAttr = rig.fillGeo.getAttribute('position') as THREE.BufferAttribute;
+    const borderAttr = rig.borderGeo.getAttribute('position') as THREE.BufferAttribute;
+    const segs = rig.segments;
+
+    const originY = 0.08;
+    const borderY = 0.11;
+    fillAttr.setXYZ(0, d.x, originY, d.z);
+    borderAttr.setXYZ(0, d.x, borderY, d.z);
+
+    for (let i = 0; i <= segs; i++) {
+      const frac = i / segs;
+      const rayAngle = d.facing - halfAngle + frac * halfAngle * 2;
+      const hitDist = castVisionRay(d.x, d.z, rayAngle, visionRange, nearby);
+      const rx = d.x + Math.sin(rayAngle) * hitDist;
+      const rz = d.z + Math.cos(rayAngle) * hitDist;
+      fillAttr.setXYZ(i + 1, rx, originY, rz);
+      borderAttr.setXYZ(i + 1, rx, borderY, rz);
+    }
+
+    borderAttr.setXYZ(segs + 2, d.x, borderY, d.z);
+    fillAttr.needsUpdate = true;
+    borderAttr.needsUpdate = true;
+  }
+
   private updateCamera(dt: number): void {
     const damp = 1 - Math.exp(-6.5 * dt);
 
     if (this.state.phase === 'title') {
-      // Scenic live world orbital tour framing scout, campfire, AND big crimson dragon clearly on the right
-      const angle = 0.25 + Math.sin(this.ambientClock * 0.16) * 0.24;
-      _camTargetPos.set(Math.sin(angle) * 20, 12.8, Math.cos(angle) * 20 + 2);
-      _camLookTarget.set(1.2, 1.5, -3.5);
+      // Unobstructed storybook view over the cottage garden framing cottage, scout, looping trails, AND dragon + vision cone
+      const sway = Math.sin(this.ambientClock * 0.22) * 3.2;
+      _camTargetPos.set(
+        2.5 + sway,
+        18.2,
+        this.layout.spawnPos.z + 15.5,
+      );
+      _camLookTarget.set(1.2, 1.4, this.layout.spawnPos.z - 9.5);
       this.camera.position.lerp(_camTargetPos, damp);
       _currentLook.lerp(_camLookTarget, damp);
       this.camera.lookAt(_currentLook);
@@ -1232,7 +1325,7 @@ export class EmberwoodEngine {
     const distToDragon = distance2D(p.x, p.z, d.x, d.z);
 
     // Subtle zoom-out when dragon approaches or on narrow portrait phone screens
-    const threatZoom = distToDragon < 16 ? (16 - distToDragon) * 0.22 : 0;
+    const threatZoom = distToDragon < 18 ? (18 - distToDragon) * 0.2 : 0;
     const portraitZoom = this.camera.aspect < 0.85 ? (0.85 - this.camera.aspect) * 14 : 0;
 
     if (p.swallowed) {
@@ -1249,8 +1342,8 @@ export class EmberwoodEngine {
 
       _camTargetPos.set(
         p.x + lookLeadX * 0.4,
-        15.5 + (threatZoom + portraitZoom) * 0.85,
-        p.z + 15.8 + (threatZoom + portraitZoom) * 0.9,
+        17.5 + (threatZoom + portraitZoom) * 0.85,
+        p.z + 17.8 + (threatZoom + portraitZoom) * 0.9,
       );
       _camLookTarget.set(p.x + lookLeadX * 0.5, 0.9, p.z + lookLeadZ * 0.5);
     }
@@ -1273,6 +1366,7 @@ export class EmberwoodEngine {
     document.body.dataset.outcome = this.state.outcome;
     document.body.dataset.hp = String(this.state.player.hp);
     document.body.dataset.dragonHp = String(this.state.dragon.hp);
+    document.body.dataset.spotted = String(this.state.dragon.playerSpotted);
     document.body.dataset.swallowed = String(this.state.player.swallowed);
     document.body.dataset.berries = String(this.state.berriesCollected);
   }
@@ -1298,6 +1392,7 @@ export class EmberwoodEngine {
       maxHp: this.state.player.maxHp,
       dragonHp: this.state.dragon.hp,
       dragonMaxHp: this.state.dragon.maxHp,
+      dragonSpotted: this.state.dragon.playerSpotted,
       swallowed: this.state.player.swallowed,
       escapeProgress: Math.round(this.state.player.escapeProgress),
       berriesCollected: this.state.berriesCollected,
@@ -1328,6 +1423,7 @@ export class EmberwoodEngine {
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     this.resizeObserver.disconnect();
 
+    this.visionConeRig.dispose();
     this.envDispose();
     this.textures.dispose();
     this.audio.dispose();

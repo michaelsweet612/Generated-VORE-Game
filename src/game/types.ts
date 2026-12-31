@@ -53,8 +53,34 @@ export interface EmberPuff {
   active: boolean;
 }
 
+export interface MazeNode {
+  id: number;
+  col: number;
+  row: number;
+  x: number;
+  z: number;
+  neighbors: number[];
+  isSpawnHouse?: boolean;
+}
+
+export interface TrailCorridor {
+  ax: number;
+  az: number;
+  bx: number;
+  bz: number;
+}
+
 export interface ForestLayout {
   arenaRadius: number;
+  worldHalfWidth: number;
+  worldMinZ: number;
+  worldMaxZ: number;
+  cellSize: number;
+  spawnPos: { x: number; z: number };
+  cottagePos: { x: number; z: number; radius: number };
+  campfirePos: { x: number; z: number };
+  nodes: MazeNode[];
+  corridors: TrailCorridor[];
   obstacles: Obstacle[];
   ferns: FernBush[];
   waypoints: Array<{ x: number; z: number }>;
@@ -102,6 +128,13 @@ export interface DragonSim {
   stateDuration: number;
   attackCooldown: number;
   waypointIndex: number;
+  currentNodeId: number;
+  prevNodeId: number;
+  targetNodeId: number;
+  playerSpotted: boolean;
+  lastSeenX: number;
+  lastSeenZ: number;
+  loseSightTimer: number;
   targetX: number;
   targetZ: number;
   lungeDirX: number;
@@ -167,6 +200,7 @@ export interface HudSnapshot {
   maxHp: number;
   dragonHp: number;
   dragonMaxHp: number;
+  dragonSpotted: boolean;
   swallowed: boolean;
   escapeProgress: number;
   berriesCollected: number;
@@ -198,11 +232,16 @@ export interface BestRecords {
 }
 
 export const GAME_CONSTANTS = {
-  ARENA_RADIUS: 33,
+  ARENA_RADIUS: 132,
+  MAZE_COLS: 11,
+  MAZE_ROWS: 11,
+  CELL_SIZE: 16,
   BERRIES_TARGET: 12,
-  ACTIVE_BERRIES: 4,
+  ACTIVE_BERRIES: 6,
   PLAYER_MAX_HP: 200,
-  DRAGON_MAX_HP: 100,
+  DRAGON_MAX_HP: 1000,
+  DRAGON_VISION_HALF_ANGLE: 0.72, // ~41° each side (~82° total cone)
+  DRAGON_CLOSE_SENSE_RADIUS: 2.8,
   DIGEST_TICK_DAMAGE: 5,
   DIGEST_TICK_INTERVAL: 1.0,
   STRUGGLE_DRAGON_DAMAGE: 5,
@@ -212,12 +251,12 @@ export const GAME_CONSTANTS = {
   EMBER_DAMAGE: 15,
   BERRY_HEAL_AMOUNT: 40,
   PLAYER_RADIUS: 0.62,
-  PLAYER_SPEED: 7.4,
-  PLAYER_DASH_SPEED: 16.5,
+  PLAYER_SPEED: 7.8,
+  PLAYER_DASH_SPEED: 17.0,
   PLAYER_DASH_DURATION: 0.24,
-  PLAYER_DASH_COOLDOWN: 0.52,
+  PLAYER_DASH_COOLDOWN: 0.5,
   PLAYER_DASH_COST: 34,
-  PLAYER_STAMINA_REGEN: 28,
+  PLAYER_STAMINA_REGEN: 30,
   PLAYER_INVULN_DURATION: 1.8,
   DRAGON_RADIUS: 1.65,
   OPENING_GRACE_SECONDS: 4.0,

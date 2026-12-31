@@ -22,6 +22,7 @@ const INITIAL_HUD: HudSnapshot = {
   maxHp: GAME_CONSTANTS.PLAYER_MAX_HP,
   dragonHp: GAME_CONSTANTS.DRAGON_MAX_HP,
   dragonMaxHp: GAME_CONSTANTS.DRAGON_MAX_HP,
+  dragonSpotted: false,
   swallowed: false,
   escapeProgress: 0,
   berriesCollected: 0,

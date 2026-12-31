@@ -235,7 +235,7 @@ export const GameHud: React.FC<GameHudProps> = ({
                 isCompactLandscape ? 'text-xs max-w-xs' : 'text-base sm:text-lg max-w-sm'
               }`}
             >
-              Gather 12 golden sunberries through the pines—dash past the big hungry dragon and duck into fern thickets to hide!
+              Explore the sprawling looping forest trails from your cottage—stay outside the dragon&apos;s sight cone, duck behind pines or ferns, and gather 12 golden sunberries!
             </p>
 
             <div className="flex flex-wrap items-center gap-2.5 pt-0.5">
@@ -382,10 +382,16 @@ export const GameHud: React.FC<GameHudProps> = ({
                   </div>
                 </div>
 
-                {hud.hiddenInFern && (
+                {hud.hiddenInFern && !hud.swallowed && (
                   <div className="inline-flex items-center gap-1.5 self-start px-2.5 py-1 rounded-lg bg-[rgba(25,58,32,0.92)] border border-[#74e386] text-[#c8facc] text-xs font-extrabold tracking-wide shadow">
                     <LeafStealthIcon />
                     <span>HIDDEN IN FERNS</span>
+                  </div>
+                )}
+
+                {hud.dragonSpotted && !hud.swallowed && (
+                  <div className="inline-flex items-center gap-1.5 self-start px-2.5 py-1 rounded-lg bg-[rgba(148,30,22,0.94)] border border-[#ffd166] text-[#fff4d6] text-xs font-extrabold tracking-wide shadow">
+                    <span>SPOTTED! BREAK SIGHTLINE</span>
                   </div>
                 )}
               </div>
